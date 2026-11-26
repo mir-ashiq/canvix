@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from 'react'
 import { Search, Sparkles, Mic, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { useT } from '@/lib/i18n'
 
 interface PanelShellProps {
   title: string
@@ -23,6 +24,7 @@ interface PanelShellProps {
 
 /** Dark side-panel shell matching canva.com 2026: header, AI prompt row, purple Search button. */
 export function PanelShell({ title, subtitle, searchPlaceholder, onSearch, searchValue, onSearchValueChange, children, belowSearch, onClose }: PanelShellProps) {
+  const t = useT()
   const [localQ, setLocalQ] = useState('')
   // controlled when the panel passes a value+change pair; local otherwise
   const isControlled = searchValue !== undefined && onSearchValueChange !== undefined
@@ -36,7 +38,7 @@ export function PanelShell({ title, subtitle, searchPlaceholder, onSearch, searc
         <div className="flex items-center justify-between">
           <h3 className="font-bold text-sm">{title}</h3>
           {onClose && (
-            <button onClick={onClose} className="w-7 h-7 rounded-lg flex items-center justify-center text-white/60 hover:text-white hover:bg-white/10 md:hidden" aria-label="Close panel">
+            <button onClick={onClose} className="w-7 h-7 rounded-lg flex items-center justify-center text-white/60 hover:text-white hover:bg-white/10 md:hidden" aria-label={t('Close panel')}>
               <X size={15} />
             </button>
           )}
@@ -54,9 +56,9 @@ export function PanelShell({ title, subtitle, searchPlaceholder, onSearch, searc
               onKeyDown={(e) => e.key === 'Enter' && submit()}
               placeholder={searchPlaceholder}
               className="flex-1 min-w-0 bg-transparent outline-none text-[13px] placeholder:text-white/35"
-              aria-label={`${title} search`}
+              aria-label={t('{title} search', { title })}
             />
-            <button className="w-6 h-6 rounded-full flex items-center justify-center text-white/40 hover:text-white shrink-0" aria-label="Describe with AI" title="Describe with AI">
+            <button className="w-6 h-6 rounded-full flex items-center justify-center text-white/40 hover:text-white shrink-0" aria-label={t('Describe with AI')} title={t('Describe with AI')}>
               <Mic size={13} />
             </button>
           </div>
@@ -66,13 +68,13 @@ export function PanelShell({ title, subtitle, searchPlaceholder, onSearch, searc
             <button
               className="flex-1 h-10 rounded-l-xl rounded-r-none border border-white/12 bg-white/[0.05] hover:bg-white/10 text-[13px] font-semibold flex items-center justify-center gap-1.5 transition-colors"
               onClick={submit}
-              aria-label="Generate with AI"
-              title="Generate with AI (open-source roadmap)"
+              aria-label={t('Generate with AI')}
+              title={t('Generate with AI (open-source roadmap)')}
             >
-              <Sparkles size={14} className="text-[#02C0CC]" /> Generate
+              <Sparkles size={14} className="text-[#02C0CC]" /> {t('Generate')}
             </button>
-            <button className="w-[104px] h-10 rounded-r-xl rounded-l-none bg-[#7630D7] hover:bg-[#8B5CF6] text-white text-[13px] font-semibold transition-colors" onClick={submit} aria-label="Search">
-              Search
+            <button className="w-[104px] h-10 rounded-r-xl rounded-l-none bg-[#7630D7] hover:bg-[#8B5CF6] text-white text-[13px] font-semibold transition-colors" onClick={submit} aria-label={t('Search')}>
+              {t('Search')}
             </button>
           </div>
           {belowSearch}

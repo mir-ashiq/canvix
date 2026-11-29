@@ -50,6 +50,14 @@ jobs:
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
 
+      # bun.lock must stay consistent with package.json's overrides
+      # and package-lock.json's pins — Cloudflare builds with
+      # `bun install --frozen-lockfile`, and a stale bun.lock
+      # (overrides snapshot or resolutions) breaks only there.
+      # Pure-lockfile parsing: no install, no network, <1s.
+      - name: Lockfile drift check (npm ↔ bun)
+        run: python3 scripts/check-lockfile-drift.py
+
       - name: Typecheck
         run: npm run typecheck
 

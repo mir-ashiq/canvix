@@ -460,47 +460,73 @@ jobs:
           echo "unified manifest carries both verified architectures"
 
   # GHCR packages are created PRIVATE by default on first push. The
-  # whole point of publishing is anonymous `docker pull` — this step
-  # flips the package to public via the REST API. Idempotent: if the
-  # package is already public the call succeeds with 200 (the API
-  # accepts the same visibility it already has).
+  # whole point of publishing is anonymous `docker pull`, so this job
+  # VERIFIES the package is publicly pullable and enforces it:
   #
-  # NOTE: on the workflow's FIRST successful run, the package does
-  # not exist until the build job pushes it; this job runs after, so
-  # the call lands on an existing package.
+  #  1. The decisive test is the anonymous one — a tokenless GHCR
+  #     manifest fetch of the tag we just published. That is exactly
+  #     what a self-hoster's `docker pull` does; if it answers 200,
+  #     the goal is achieved regardless of what the settings say.
+  #  2. If the anonymous fetch is denied, try to PATCH visibility to
+  #     public via the REST API. NOTE: this PATCH works only when the
+  #     GITHUB_TOKEN can manage the package (repo-linked packages on
+  #     orgs, or packages the token's user owns). Run 5 proved a repo
+  #     token can get 404 on a USER-owned package even when the
+  #     package is already public — so the PATCH is best-effort, the
+  #     anonymous fetch is the source of truth.
+  #  3. If both fail, the job goes red with the exact manual step.
   make-public:
     name: ensure the GHCR package is publicly pullable
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [join-manifest]
+    needs: [resolve, join-manifest]
     if: needs.join-manifest.result == 'success'
-    # PATCH /user/packages/container/canvix needs packages:write
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Set package visibility to public
+      - name: Verify anonymous pull (and enforce public visibility if needed)
         env:
+          OWNER: ${{ needs.resolve.outputs.owner }}
+          VERSION: ${{ needs.resolve.outputs.immutable_tags }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # GITHUB_TOKEN is repository-scoped; the packages API
-          # accepts it for packages owned by this repository.
-          # Requires 'packages:write' — granted at job level below.
           set -euo pipefail
-          # retry: the registry's package record can lag the push by
-          # a few seconds on first creation
+          IMAGE="ghcr.io/$OWNER/canvix"
+
+          # 1. the decisive check: a TOKENLESS registry round-trip —
+          # fetch the anonymous pull token, then the manifest, exactly
+          # like `docker pull` does
+          anon_pull() {
+            local tok
+            tok=$(curl -fsS "https://ghcr.io/token?scope=repository:$OWNER/canvix:pull" | sed -E 's/.*"token":"([^"]+)".*/\1/') || return 1
+            curl -s -o /dev/null -w '%{http_code}' \
+              -H "Authorization: Bearer $tok" \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
+              "https://ghcr.io/v2/$OWNER/canvix/manifests/$VERSION"
+          }
+
+          # retry: the registry's package record can lag the push
           for i in 1 2 3 4 5; do
-            code=$(curl -s -o /tmp/pkg.json -w '%{http_code}' -X PATCH \
-              -H "Authorization: Bearer $GH_TOKEN" \
-              -H "Accept: application/vnd.github+json" \
-              "https://api.github.com/user/packages/container/canvix" \
-              -d '{"visibility":"public"}') || code=000
+            code=$(anon_pull) || code=000
             if [ "$code" = "200" ]; then
-              echo "package visibility: public (HTTP 200)"
+              echo "✓ anonymous pull of $IMAGE:$VERSION works (HTTP 200) — the package is publicly pullable"
               exit 0
             fi
-            echo "visibility patch returned HTTP $code (attempt $i/5) — $(cat /tmp/pkg.json 2>/dev/null | head -c 200)"
+            echo "anonymous pull returned HTTP $code (attempt $i/5)"
+
+            # 2. best-effort enforcement: flip visibility via the API
+            if [ "$i" = "1" ]; then
+              pcode=$(curl -s -o /tmp/pkg.json -w '%{http_code}' -X PATCH \
+                -H "Authorization: Bearer $GH_TOKEN" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/user/packages/container/canvix" \
+                -d '{"visibility":"public"}') || pcode=000
+              echo "visibility PATCH returned HTTP $pcode — $(cat /tmp/pkg.json 2>/dev/null | head -c 200)"
+            fi
             sleep 10
           done
-          echo "::error::could not set the GHCR package to public — pull it manually: Settings → Packages → canvix → Change visibility"
+
+          echo "::error::$IMAGE is not anonymously pullable (last HTTP $code) and the visibility PATCH could not fix it."
+          echo "::error::Manual step: https://github.com/$OWNER?tab=packages → canvix → Package settings → Danger Zone → Change visibility → Public"
           exit 1

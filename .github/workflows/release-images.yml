@@ -398,10 +398,10 @@ jobs:
       # 1. per-arch version tags + arch aliases — imagetools create
       #    from the verified digests: a registry-side tag operation
       #    on the exact bytes, no rebuild, no cache.
-      - name: Tag the verified per-arch digests
+      - name: Tag the verified per-arch indexes
         env:
-          AMD64_PLATFORM: ${{ needs.build-amd64.outputs.platform_digest }}
-          ARM64_PLATFORM: ${{ needs.build-arm64.outputs.platform_digest }}
+          AMD64_INDEX: ${{ needs.build-amd64.outputs.digest }}
+          ARM64_INDEX: ${{ needs.build-arm64.outputs.digest }}
         run: |
           set -euo pipefail
           # shellcheck source=scripts/release-tags.sh
@@ -412,8 +412,13 @@ jobs:
           ALIASES="${{ needs.resolve.outputs.aliases }}"
           export REPO MODE VERSION ALIASES
 
+          # the per-arch release tags are the pushed INDEXES (image
+          # manifest + SBOM/provenance attestations), copied
+          # registry-side from the staging digests; the executable
+          # image inside each index is the exact platform manifest
+          # the native smoke test ran
           for arch in amd64 arm64; do
-            digest_var="$(printf '%s' "$arch" | tr '[:lower:]' '[:upper:]')_PLATFORM"
+            digest_var="$(printf '%s' "$arch" | tr '[:lower:]' '[:upper:]')_INDEX"
             digest="${!digest_var}"
             promote_tag_set "$MODE" "$VERSION" "$ALIASES" "$arch" | while read -r tag; do
               echo "tagging $REPO:$tag ← $digest"
@@ -429,6 +434,8 @@ jobs:
       #    attestation manifest per arch (review finding 6).
       - name: Join & verify the unified multi-arch manifest
         env:
+          AMD64_INDEX: ${{ needs.build-amd64.outputs.digest }}
+          ARM64_INDEX: ${{ needs.build-arm64.outputs.digest }}
           AMD64_PLATFORM: ${{ needs.build-amd64.outputs.platform_digest }}
           ARM64_PLATFORM: ${{ needs.build-arm64.outputs.platform_digest }}
         run: |
@@ -440,12 +447,17 @@ jobs:
           VERSION="${{ needs.resolve.outputs.version }}"
           ALIASES="${{ needs.resolve.outputs.aliases }}"
 
+          # join the INDEXES: imagetools create flattens each source
+          # index into its members, so the unified tag carries both
+          # image manifests AND both attestation manifests (joining
+          # the bare platform manifests instead would silently drop
+          # the attestations — run 8's failure)
           for t in $(unified_tag_set "$MODE" "$VERSION" "$ALIASES"); do
             docker buildx imagetools create \
               --tag "$REPO:$t" \
-              "$REPO@$AMD64_PLATFORM" \
-              "$REPO@$ARM64_PLATFORM"
-            echo "joined: $t (amd64 $AMD64_PLATFORM + arm64 $ARM64_PLATFORM)"
+              "$REPO@$AMD64_INDEX" \
+              "$REPO@$ARM64_INDEX"
+            echo "joined: $t (amd64 $AMD64_INDEX + arm64 $ARM64_INDEX)"
           done
 
           # structured verification of the primary version tag

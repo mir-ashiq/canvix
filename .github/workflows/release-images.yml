@@ -141,6 +141,7 @@ jobs:
       id-token: write
     outputs:
       digest: ${{ steps.push.outputs.digest }}
+      platform_digest: ${{ steps.digest.outputs.platform_digest }}
     env:
       ARCH: amd64
       PLATFORM: linux/amd64
@@ -191,38 +192,65 @@ jobs:
       # smoke test runs the exact registry artifact, not a local
       # rebuild of it.
       - name: Pull the exact pushed digest (anonymous)
+        id: digest
         run: |
           set -euo pipefail
           DIGEST="${{ steps.push.outputs.digest }}"
           REPO="ghcr.io/${{ needs.resolve.outputs.owner }}/canvix"
-          echo "digest: $DIGEST"
+          ARCH="${{ env.ARCH }}"
+          echo "index digest: $DIGEST"
+          # with attestations on, the reported digest is an OCI image
+          # INDEX (image + attestation manifests) — the Accept set
+          # must include the index types or GHCR answers 404 to a
+          # perfectly good digest (run 7's failure)
           TOK=$(curl -fsS "https://ghcr.io/token?scope=repository:${{ needs.resolve.outputs.owner }}/canvix:pull" \
             | sed -E 's/.*"token":"([^"]+)".*/\1/')
           code=$(curl -s -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer $TOK" \
-            -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
             "https://ghcr.io/v2/${{ needs.resolve.outputs.owner }}/canvix/manifests/$DIGEST")
-          [ "$code" = "200" ] || { echo "::error::staging digest not anonymously pullable (HTTP $code)"; exit 1; }
+          [ "$code" = "200" ] || { echo "::error::staging digest not anonymously fetchable (HTTP $code)"; exit 1; }
           docker pull "$REPO@$DIGEST"
-          docker image inspect "$REPO@$DIGEST" --format 'pulled: {{.RepoDigests}} ({{.Architecture}})'
+
+          # resolve the linux/$ARCH member of the index — the exact
+          # platform artifact this runner executes; recorded for the
+          # smoke test and the promote-stage integrity assertions
+          PLATFORM=$(docker buildx imagetools inspect "$REPO@$DIGEST" --format '{{json .Manifest.Manifests}}' \
+            | ARCH="$ARCH" python3 -c "
+          import json,sys,os
+          arch=os.environ['ARCH']
+          for m in json.loads(sys.stdin.read()):
+              ann=m.get('annotations') or {}
+              if ann.get('vnd.docker.reference.type'): continue
+              p=m.get('platform') or {}
+              if p.get('os')=='linux' and p.get('architecture')==arch:
+                  print(m['digest']); break
+          ")
+          [ -n "$PLATFORM" ] || { echo "::error::no linux/$ARCH image manifest inside $DIGEST"; exit 1; }
+          echo "platform digest: $PLATFORM"
+          docker pull "$REPO@$PLATFORM"
+          docker image inspect "$REPO@$PLATFORM" --format 'pulled: {{.RepoDigests}} ({{.Architecture}})'
+
+          echo "index_digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "platform_digest=$PLATFORM" >> "$GITHUB_OUTPUT"
 
       # Full native smoke test on the exact digest — same script the
       # per-push CI docker job runs, plus EXPECT_ARCH so an emulated
       # or mis-tagged build cannot pass for a native one.
       - name: Native smoke test on the exact digest (amd64)
         env:
-          IMAGE: ghcr.io/${{ needs.resolve.outputs.owner }}/canvix@${{ steps.push.outputs.digest }}
+          IMAGE: ghcr.io/${{ needs.resolve.outputs.owner }}/canvix@${{ steps.digest.outputs.platform_digest }}
           EXPECT_ARCH: amd64
         run: scripts/docker-smoke-test.sh
 
       - name: Job summary (digest evidence)
         run: |
-          DIGEST="${{ steps.push.outputs.digest }}"
           REPO="ghcr.io/${{ needs.resolve.outputs.owner }}/canvix"
           echo "## amd64 — staged & verified" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "- digest: \`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
-          docker image inspect "$REPO@$DIGEST" \
+          echo "- index digest: \`${{ steps.push.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- linux/amd64 manifest: \`${{ steps.digest.outputs.platform_digest }}\`" >> "$GITHUB_STEP_SUMMARY"
+          docker image inspect "$REPO@${{ steps.digest.outputs.platform_digest }}" \
             --format '- local size after pull: {{.Size}} bytes' >> "$GITHUB_STEP_SUMMARY" || true
 
   build-arm64:
@@ -237,6 +265,7 @@ jobs:
       id-token: write
     outputs:
       digest: ${{ steps.push.outputs.digest }}
+      platform_digest: ${{ steps.digest.outputs.platform_digest }}
     env:
       ARCH: arm64
       PLATFORM: linux/arm64
@@ -275,35 +304,62 @@ jobs:
           sbom: true
 
       - name: Pull the exact pushed digest (anonymous)
+        id: digest
         run: |
           set -euo pipefail
           DIGEST="${{ steps.push.outputs.digest }}"
           REPO="ghcr.io/${{ needs.resolve.outputs.owner }}/canvix"
-          echo "digest: $DIGEST"
+          ARCH="${{ env.ARCH }}"
+          echo "index digest: $DIGEST"
+          # with attestations on, the reported digest is an OCI image
+          # INDEX (image + attestation manifests) — the Accept set
+          # must include the index types or GHCR answers 404 to a
+          # perfectly good digest (run 7's failure)
           TOK=$(curl -fsS "https://ghcr.io/token?scope=repository:${{ needs.resolve.outputs.owner }}/canvix:pull" \
             | sed -E 's/.*"token":"([^"]+)".*/\1/')
           code=$(curl -s -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer $TOK" \
-            -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
             "https://ghcr.io/v2/${{ needs.resolve.outputs.owner }}/canvix/manifests/$DIGEST")
-          [ "$code" = "200" ] || { echo "::error::staging digest not anonymously pullable (HTTP $code)"; exit 1; }
+          [ "$code" = "200" ] || { echo "::error::staging digest not anonymously fetchable (HTTP $code)"; exit 1; }
           docker pull "$REPO@$DIGEST"
-          docker image inspect "$REPO@$DIGEST" --format 'pulled: {{.RepoDigests}} ({{.Architecture}})'
+
+          # resolve the linux/$ARCH member of the index — the exact
+          # platform artifact this runner executes; recorded for the
+          # smoke test and the promote-stage integrity assertions
+          PLATFORM=$(docker buildx imagetools inspect "$REPO@$DIGEST" --format '{{json .Manifest.Manifests}}' \
+            | ARCH="$ARCH" python3 -c "
+          import json,sys,os
+          arch=os.environ['ARCH']
+          for m in json.loads(sys.stdin.read()):
+              ann=m.get('annotations') or {}
+              if ann.get('vnd.docker.reference.type'): continue
+              p=m.get('platform') or {}
+              if p.get('os')=='linux' and p.get('architecture')==arch:
+                  print(m['digest']); break
+          ")
+          [ -n "$PLATFORM" ] || { echo "::error::no linux/$ARCH image manifest inside $DIGEST"; exit 1; }
+          echo "platform digest: $PLATFORM"
+          docker pull "$REPO@$PLATFORM"
+          docker image inspect "$REPO@$PLATFORM" --format 'pulled: {{.RepoDigests}} ({{.Architecture}})'
+
+          echo "index_digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "platform_digest=$PLATFORM" >> "$GITHUB_OUTPUT"
 
       - name: Native smoke test on the exact digest (arm64)
         env:
-          IMAGE: ghcr.io/${{ needs.resolve.outputs.owner }}/canvix@${{ steps.push.outputs.digest }}
+          IMAGE: ghcr.io/${{ needs.resolve.outputs.owner }}/canvix@${{ steps.digest.outputs.platform_digest }}
           EXPECT_ARCH: arm64
         run: scripts/docker-smoke-test.sh
 
       - name: Job summary (digest evidence)
         run: |
-          DIGEST="${{ steps.push.outputs.digest }}"
           REPO="ghcr.io/${{ needs.resolve.outputs.owner }}/canvix"
           echo "## arm64 — staged & verified" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "- digest: \`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
-          docker image inspect "$REPO@$DIGEST" \
+          echo "- index digest: \`${{ steps.push.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- linux/arm64 manifest: \`${{ steps.digest.outputs.platform_digest }}\`" >> "$GITHUB_STEP_SUMMARY"
+          docker image inspect "$REPO@${{ steps.digest.outputs.platform_digest }}" \
             --format '- local size after pull: {{.Size}} bytes' >> "$GITHUB_STEP_SUMMARY" || true
 
   # PROMOTE — the ONLY stage that writes anything a user can pull:
@@ -344,8 +400,8 @@ jobs:
       #    on the exact bytes, no rebuild, no cache.
       - name: Tag the verified per-arch digests
         env:
-          AMD64_DIGEST: ${{ needs.build-amd64.outputs.digest }}
-          ARM64_DIGEST: ${{ needs.build-arm64.outputs.digest }}
+          AMD64_PLATFORM: ${{ needs.build-amd64.outputs.platform_digest }}
+          ARM64_PLATFORM: ${{ needs.build-arm64.outputs.platform_digest }}
         run: |
           set -euo pipefail
           # shellcheck source=scripts/release-tags.sh
@@ -357,7 +413,7 @@ jobs:
           export REPO MODE VERSION ALIASES
 
           for arch in amd64 arm64; do
-            digest_var="$(printf '%s' "$arch" | tr '[:lower:]' '[:upper:]')_DIGEST"
+            digest_var="$(printf '%s' "$arch" | tr '[:lower:]' '[:upper:]')_PLATFORM"
             digest="${!digest_var}"
             promote_tag_set "$MODE" "$VERSION" "$ALIASES" "$arch" | while read -r tag; do
               echo "tagging $REPO:$tag ← $digest"
@@ -373,8 +429,8 @@ jobs:
       #    attestation manifest per arch (review finding 6).
       - name: Join & verify the unified multi-arch manifest
         env:
-          AMD64_DIGEST: ${{ needs.build-amd64.outputs.digest }}
-          ARM64_DIGEST: ${{ needs.build-arm64.outputs.digest }}
+          AMD64_PLATFORM: ${{ needs.build-amd64.outputs.platform_digest }}
+          ARM64_PLATFORM: ${{ needs.build-arm64.outputs.platform_digest }}
         run: |
           set -euo pipefail
           # shellcheck source=scripts/release-tags.sh
@@ -387,14 +443,14 @@ jobs:
           for t in $(unified_tag_set "$MODE" "$VERSION" "$ALIASES"); do
             docker buildx imagetools create \
               --tag "$REPO:$t" \
-              "$REPO@$AMD64_DIGEST" \
-              "$REPO@$ARM64_DIGEST"
-            echo "joined: $t (amd64 $AMD64_DIGEST + arm64 $ARM64_DIGEST)"
+              "$REPO@$AMD64_PLATFORM" \
+              "$REPO@$ARM64_PLATFORM"
+            echo "joined: $t (amd64 $AMD64_PLATFORM + arm64 $ARM64_PLATFORM)"
           done
 
           # structured verification of the primary version tag
           docker buildx imagetools inspect "$REPO:$VERSION" --format '{{json .Manifest.Manifests}}' > /tmp/manifests.json
-          AMD64_DIGEST="$AMD64_DIGEST" ARM64_DIGEST="$ARM64_DIGEST" python3 - <<'PY'
+          AMD64_DIGEST="$AMD64_PLATFORM" ARM64_DIGEST="$ARM64_PLATFORM" python3 - <<'PY'
           import json, os, sys
           with open('/tmp/manifests.json') as f:
               entries = json.loads(f.read().strip())
@@ -432,8 +488,10 @@ jobs:
       #    signature from anything else does not pass.
       - name: Sign & verify the promoted artifacts
         env:
-          AMD64_DIGEST: ${{ needs.build-amd64.outputs.digest }}
-          ARM64_DIGEST: ${{ needs.build-arm64.outputs.digest }}
+          AMD64_PLATFORM: ${{ needs.build-amd64.outputs.platform_digest }}
+          ARM64_PLATFORM: ${{ needs.build-arm64.outputs.platform_digest }}
+          AMD64_INDEX: ${{ needs.build-amd64.outputs.digest }}
+          ARM64_INDEX: ${{ needs.build-arm64.outputs.digest }}
         run: |
           set -euo pipefail
           REPO="ghcr.io/${{ needs.resolve.outputs.owner }}/canvix"
@@ -442,13 +500,16 @@ jobs:
           UNIFIED=$(docker buildx imagetools inspect "$REPO:$VERSION" --format '{{json .Manifest.Digest}}' | tr -d '"')
           echo "unified index digest: $UNIFIED"
 
-          for d in "$AMD64_DIGEST" "$ARM64_DIGEST" "$UNIFIED"; do
+          # per-arch platform manifests (what docker pull executes),
+          # the per-arch build indexes (which carry the SBOM/provenance
+          # attestations), and the unified multi-arch index
+          for d in "$AMD64_PLATFORM" "$ARM64_PLATFORM" "$AMD64_INDEX" "$ARM64_INDEX" "$UNIFIED"; do
             cosign sign --yes "$REPO@$d"
           done
 
           # identity of THIS workflow file on THIS ref — not "some valid signature"
           IDENTITY="https://github.com/${{ github.repository }}/.github/workflows/release-images.yml@${{ github.ref }}"
-          for d in "$AMD64_DIGEST" "$ARM64_DIGEST" "$UNIFIED"; do
+          for d in "$AMD64_PLATFORM" "$ARM64_PLATFORM" "$AMD64_INDEX" "$ARM64_INDEX" "$UNIFIED"; do
             cosign verify \
               --certificate-identity "$IDENTITY" \
               --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
@@ -471,7 +532,7 @@ jobs:
           set -euo pipefail
           REPO="ghcr.io/${{ needs.resolve.outputs.owner }}/canvix"
           VERSION="${{ needs.resolve.outputs.version }}"
-          AMD64_DIGEST="${{ needs.build-amd64.outputs.digest }}"
+          AMD64_DIGEST="${{ needs.build-amd64.outputs.platform_digest }}"
 
           # anonymous manifest fetch of the promoted tag
           TOK=$(curl -fsS "https://ghcr.io/token?scope=repository:${{ needs.resolve.outputs.owner }}/canvix:pull" \
@@ -517,8 +578,8 @@ jobs:
           else
             echo "- stable aliases: none (prerelease or manual test build)" >> "$GITHUB_STEP_SUMMARY"
           fi
-          echo "- amd64 digest: \`${{ needs.build-amd64.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- arm64 digest: \`${{ needs.build-arm64.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- amd64: index \`${{ needs.build-amd64.outputs.digest }}\` / linux/amd64 manifest \`${{ needs.build-amd64.outputs.platform_digest }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- arm64: index \`${{ needs.build-arm64.outputs.digest }}\` / linux/arm64 manifest \`${{ needs.build-arm64.outputs.platform_digest }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "Per-arch tags, the unified manifest and (for stable releases) the \`latest*\` aliases all point at the digests above — nothing user-visible was written before both native smoke tests passed." >> "$GITHUB_STEP_SUMMARY"
 

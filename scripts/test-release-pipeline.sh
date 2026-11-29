@@ -139,10 +139,18 @@ else
   bad "hardcoded alias found in workflow: $ALIAS_LINES"
 fi
 
-# the build jobs' smoke tests must address the image by DIGEST
-grep -q 'IMAGE: ghcr.io/\${{ needs.resolve.outputs.owner }}/canvix@\${{ steps.push.outputs.digest }}' "$WF" \
-  && ok "native smoke tests run the exact pushed digest (IMAGE: repo@digest)" \
+# the build jobs' smoke tests must address the image by DIGEST — the
+# platform digest resolved from the pushed index (with attestations
+# on, steps.push.outputs.digest is an OCI index; the executable
+# linux/<arch> manifest is resolved from it in the pull step)
+grep -q 'IMAGE: ghcr.io/\${{ needs.resolve.outputs.owner }}/canvix@\${{ steps.digest.outputs.platform_digest }}' "$WF" \
+  && ok "native smoke tests run the exact pushed digest (IMAGE: repo@platform_digest)" \
   || bad "smoke test no longer pinned to the pushed digest"
+# and that platform digest must be resolved from the pushed index,
+# not from a tag or a cache
+grep -q 'docker buildx imagetools inspect "\$REPO@\$DIGEST"' "$WF" \
+  && ok "platform digest is resolved from the pushed index digest" \
+  || bad "platform digest resolution from the pushed index missing"
 
 # promote gates on BOTH arch jobs
 grep -q "needs.build-amd64.result == 'success' && needs.build-arm64.result == 'success'" "$WF" \

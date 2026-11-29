@@ -8,6 +8,12 @@
 
 Free & open-source graphic design tool — a community-built [Canva](https://canva.com) alternative.
 
+[![Sponsor / Back this Project](https://img.shields.io/badge/Sponsor%20%2F%20Back%20this%20Project-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/mir-ashiq)
+
+**Help keep Canvix free, open source, and independent.** Your optional sponsorship supports hosting, maintenance, security, and continued development. Every core feature stays free for everyone.
+
+[Become a sponsor](https://github.com/sponsors/mir-ashiq) · [Contribute to Canvix](CONTRIBUTING.md)
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-00C4CC.svg)](LICENSE)
 [![CI](https://github.com/mir-ashiq/canvix/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mir-ashiq/canvix/actions/workflows/ci.yml)
 [![Next.js](https://img.shields.io/badge/Next.js%2016-black?logo=next.js)](https://nextjs.org)
@@ -46,8 +52,9 @@ is a design tool that never asks you for a credit card:
 - **Self-hosting** is first-class: your server, your database, your rules
 - The license is **MIT** — you can even fork it and build a business on it
 
-If anyone ever asks you to pay for Canvix, you are being scammed: the source
-is right here.
+No payment is required to use Canvix: the source is right here. Voluntary
+[GitHub sponsorships](https://github.com/sponsors/mir-ashiq) help maintain the
+project and never unlock exclusive editor features.
 
 ## 🎨 Features
 

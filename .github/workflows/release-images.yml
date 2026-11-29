@@ -619,6 +619,14 @@ jobs:
           ALIASES="${{ needs.resolve.outputs.aliases }}"
           CANDIDATE="${{ steps.candidate.outputs.unified_digest }}"
 
+          # the install-path step logged OUT of ghcr.io for its
+          # anonymous pull; publishing needs credentials again
+          # (run 10's 401 — the reordering put publish after the
+          # logout, and the registry correctly refused an anonymous
+          # manifest PUT)
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null 2>&1 \
+            || { echo "::error::could not re-authenticate to GHCR for publishing"; exit 1; }
+
           # per-arch version tags (+ arch aliases on stable releases)
           # — the pushed INDEXES (image + attestations), copied
           # registry-side from the staging digests; the executable

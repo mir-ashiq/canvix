@@ -136,6 +136,35 @@ instead of on boot (multi-replica setups), set `CANVIX_RUN_MIGRATIONS=0`
 and run `docker compose exec app /opt/migrate/node_modules/.bin/prisma
 migrate deploy --schema /app/prisma/schema.prisma` once per upgrade.
 
+### Pull the prebuilt arm64 image (no local build)
+
+For ARM64 hosts (Oracle Ampere, Hetzner ARM, AWS Graviton), a native
+`linux/arm64` image is published to GHCR on every release — built and
+compose-smoke-tested on a real arm64 runner (`ubuntu-24.04-arm`) before
+it is pushed:
+
+```
+ghcr.io/mir-ashiq/canvix:<release-tag>-arm64
+ghcr.io/mir-ashiq/canvix:latest-arm64
+```
+
+To skip the local build entirely, pin the image in a compose override:
+
+```yaml
+# docker-compose.override.yml (next to docker-compose.yml)
+services:
+  app:
+    image: ghcr.io/mir-ashiq/canvix:latest-arm64
+```
+
+`docker compose pull && docker compose up -d` then applies upgrades
+without compiling anything. x64 hosts keep building locally (`ci.yml`
+validates that path per-push); a unified multi-arch manifest covering
+both architectures is planned as a follow-up. An on-demand build —
+publishing a custom tag such as `test` (→ `test-arm64`) — can be
+triggered from the Actions tab: **Release images (arm64) → Run
+workflow**.
+
 ## Operations
 
 - **Backup / restore** — the one-command `pg_dump` story, restore

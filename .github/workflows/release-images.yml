@@ -1,0 +1,94 @@
+# Release images — native linux/arm64 build + compose smoke test, then
+# publish to GHCR. Runs when a GitHub release is published, or manually
+# via workflow_dispatch for on-demand builds (see docs/DOCKER.md).
+#
+# Kept ARM64-only for now — a unified multi-arch (amd64 + arm64) manifest
+# is planned as a follow-up. The x64 path stays covered by ci.yml's
+# per-push docker job.
+
+name: Release images (arm64)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Image tag to publish when run manually (defaults to "test")'
+        required: false
+        default: 'test'
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: release-images-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  arm64:
+    name: arm64 — build, native smoke test, publish
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - name: Resolve image tags
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$EVENT_NAME" = "release" ]; then
+            echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo "release_tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Same flow as ci.yml's x64 docker job, but on real arm64 hardware:
+      # build via compose, boot the stack, then probe /api/health until
+      # the entrypoint's migrate-on-boot has settled.
+      - name: Native compose smoke test (arm64)
+        env:
+          SMOKE_PASS: ci-arm64-smoke-passphrase-1
+        run: |
+          cp .env.docker.example .env
+          sed -i "s/change-me-to-a-long-random-secret/$SMOKE_PASS/" .env
+          docker compose up -d --wait --wait-timeout 240
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 10 http://127.0.0.1:3000/api/health; then ok=1; break; fi
+            echo "waiting for the app (attempt $i/30)…"
+            sleep 5
+          done
+          [ "$ok" = "1" ] || { echo "::error::/api/health never went ok"; exit 1; }
+          curl -fsS --max-time 10 "http://127.0.0.1:3000/api/health?v=2"
+          docker compose down -v --remove-orphans
+
+      - name: Build & push linux/arm64 image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/canvix:${{ steps.meta.outputs.release_tag }}-arm64
+            ghcr.io/${{ github.repository_owner }}/canvix:latest-arm64
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

@@ -528,7 +528,13 @@ database, zero config divergence.
 **Fastest self-host (Docker)?** `cp .env.docker.example .env`, set
 `POSTGRES_PASSWORD`, `docker compose up -d` → app + Postgres 17 with
 migrations applied on boot — the full story in
-[`docs/DOCKER.md`](docs/DOCKER.md).
+[`docs/DOCKER.md`](docs/DOCKER.md). **No local build at all?**
+Official multi-arch images (amd64 + arm64, native-verified per
+release) are on GHCR: `cp .env.docker.prebuilt.example .env`,
+`docker compose -f docker-compose.prebuilt.yml up -d` — see
+[`docs/DOCKER.md`](docs/DOCKER.md) § "Pull the prebuilt image"
+(Oracle Ampere, AWS Graviton, Hetzner ARM, Apple Silicon, Raspberry
+Pi 5 all covered).
 
 **Running it long-term?** Two operations guides shipped with v0.12.4:
 [`docs/BACKUP-AND-RESTORE.md`](docs/BACKUP-AND-RESTORE.md) — the

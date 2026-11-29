@@ -97,5 +97,14 @@
     "protobufjs@7.6.6": true,
     "unrs-resolver@1.12.2": true,
     "esbuild@0.28.2": true
-  }
+  },
+  "trustedDependencies": [
+    "protobufjs",
+    "@prisma/client",
+    "@prisma/engines",
+    "prisma",
+    "esbuild",
+    "workerd",
+    "sharp"
+  ]
 }

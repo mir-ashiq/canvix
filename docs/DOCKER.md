@@ -136,43 +136,183 @@ instead of on boot (multi-replica setups), set `CANVIX_RUN_MIGRATIONS=0`
 and run `docker compose exec app /opt/migrate/node_modules/.bin/prisma
 migrate deploy --schema /app/prisma/schema.prisma` once per upgrade.
 
-### Pull the prebuilt arm64 image (no local build)
+### Pull the prebuilt image (no local build)
 
-For ARM64 hosts (Oracle Ampere, Hetzner ARM, AWS Graviton), a native
-`linux/arm64` image is published to GHCR on every release — built and
-compose-smoke-tested on a real arm64 runner (`ubuntu-24.04-arm`) before
-it is pushed:
+Every release publishes official images to GHCR, built and
+**smoke-tested on the native hardware** for both architectures
+before anything user-visible is published. The pipeline is
+staging → verify → promote: each architecture builds to an internal
+staging tag, the **exact pushed digest** is pulled back from the
+registry and runs the full stack test (postgres, migrate-on-boot,
+the 366-template sync, health JSON, register + session, restart
+persistence, funding files; `scripts/docker-smoke-test.sh`) on an
+amd64 runner AND a real arm64 runner (`ubuntu-24.04-arm`) — and
+only after both digests pass is the unified index assembled — under
+an internal staging tag first, where its manifest structure is
+asserted, every artifact is signed and signature-verified, and the
+full install path is exercised — and only then are the release
+tags, the stable aliases and the official manifest published
+(pointing at those exact verified digests; official version tags are
+immutable once published, and the `latest*` aliases only ever move
+forward). The plain tags serve the unified
+manifest, so the same line works on x64 and arm64 hosts — Docker
+picks your architecture automatically:
 
 ```
-ghcr.io/mir-ashiq/canvix:<release-tag>-arm64
+ghcr.io/mir-ashiq/canvix:latest          # newest non-prerelease (multi-arch)
+ghcr.io/mir-ashiq/canvix:v0.34.3         # a pinned release (multi-arch, immutable)
+ghcr.io/mir-ashiq/canvix:latest-amd64    # arch-specific aliases
 ghcr.io/mir-ashiq/canvix:latest-arm64
+ghcr.io/mir-ashiq/canvix:v0.34.3-arm64
 ```
 
-To skip the local build entirely, pin the image in a compose override:
+The `-arm64` tags are the ones introduced with the original native
+ARM64 publishing (PR #100, issue #99 — credited to @wayangm, who
+root-caused the arm64 build failure and verified the fix on real
+hardware); they keep working exactly as before.
 
-```yaml
-# docker-compose.override.yml (next to docker-compose.yml)
-services:
-  app:
-    image: ghcr.io/mir-ashiq/canvix:latest-arm64
+#### The no-build compose file
+
+[`docker-compose.prebuilt.yml`](../docker-compose.prebuilt.yml) is
+the one-command version of this — postgres + the pulled image,
+nothing compiled on your host:
+
+```bash
+cp .env.docker.prebuilt.example .env
+$EDITOR .env                      # set POSTGRES_PASSWORD (openssl rand -hex 24)
+docker compose -f docker-compose.prebuilt.yml up -d
 ```
 
-`docker compose pull && docker compose up -d` then applies upgrades
-without compiling anything. x64 hosts keep building locally (`ci.yml`
-validates that path per-push); a unified multi-arch manifest covering
-both architectures is planned as a follow-up. An on-demand build —
-publishing a custom tag such as `test` (→ `test-arm64`) — can be
-triggered from the Actions tab: **Release images (arm64) → Run
-workflow**.
+Pin a version for production by setting `CANVIX_IMAGE` in `.env`
+(e.g. `ghcr.io/mir-ashiq/canvix:v0.34.3`) — see the comments in
+`.env.docker.prebuilt.example`.
+
+#### Upgrades without rebuilding
+
+```bash
+docker compose -f docker-compose.prebuilt.yml pull
+docker compose -f docker-compose.prebuilt.yml up -d
+```
+
+The new image's entrypoint applies pending migrations on boot
+(idempotent — "No pending migrations" on an up-to-date database),
+so an upgrade is pull + restart. Prefer being explicit? The
+equivalent on a checkout of this repo is
+`docker compose up -d --no-build` (uses the prebuilt image via the
+override above instead of building).
+
+#### Verified per architecture — not just built
+
+Each published image carries SBOM + provenance attestations and
+cosign keyless signatures — on the per-architecture images AND the
+unified multi-arch index. The promote stage creates the unified
+`latest`/`v<version>` manifest only after BOTH architectures passed
+their native smoke tests on the exact pushed digests, and it
+re-verifies the manifest structure (one linux/amd64 + one
+linux/arm64 entry, each mapping to a verified digest, plus an
+attestation manifest per arch) before finishing. To verify what
+you pulled:
+
+```bash
+docker buildx imagetools inspect ghcr.io/mir-ashiq/canvix:latest   # both platforms listed
+docker inspect ghcr.io/mir-ashiq/canvix:latest --format '{{.Architecture}}'  # your arch
+# signatures are keyless — verify anonymously, no keys needed:
+cosign verify ghcr.io/mir-ashiq/canvix:latest 2>/dev/null || \
+  echo "cosign not installed — attestation verification optional"
+```
+
+#### Which hosts, and what they need
+
+- **Oracle Cloud Ampere A1** (the free 4 OCPU / 24 GB tier is
+  plenty), **Hetzner ARM (CAX)**, **AWS Graviton** (t4g/c6g/…):
+  plain `linux/arm64` — pull and run, no configuration. The image
+  resolves Prisma's arm64 engine at boot (`linux-arm64-openssl-3.0.x`
+  — the fix from issue #99 is baked into every published image).
+- **Apple Silicon (M1–M4)**: `linux/arm64` natively in Docker
+  Desktop / OrbStack / colima — no Rosetta needed. Canvix self-hosts
+  fine on a 8 GB MacBook for personal/family use.
+- **Raspberry Pi 5 (8 GB)**: works for light personal use — the
+  stack idles well under 1 GB RAM — but expect slow first-render
+  latency and avoid multi-user loads; Pi 4 (4 GB) is below the
+  comfortable line and Pi 3/Zero are not supported (the arm64
+  image targets armv8 with ≥ 4 GB RAM as the practical floor).
+  Use a Pi 5 with SSD boot; the postgres volume on SD cards is the
+  first thing to wear out.
+- **Any x64 VPS** (2 vCPU / 4 GB is a comfortable floor for a small
+  team; the stack itself needs ~1 GB): `linux/amd64` via the same
+  multi-arch tag.
+
+Measured reference points: the app image is ~1 GB pulled (see the
+release workflow's step summary for the exact per-release size);
+the running stack settles around 700 MB–1 GB RSS for the app +
+postgres combined with the 366-template library synced. First boot
+applies all migrations and syncs templates (~1–2 min on a small
+VPS; seconds on subsequent boots).
+
+#### Troubleshooting the prebuilt path
+
+- **`pull access denied` / 403 on the first hours after a release**:
+  the GHCR package record can lag its first publish — retry in a
+  few minutes. Persistent 403 means the package visibility is off;
+  it is supposed to be public (the release workflow sets it), so
+  file an issue.
+- **`no matching manifest for linux/arm64`**: you are on an arm64
+  host pulling an arch-specific `-amd64` tag by mistake — use the
+  plain tag or the `-arm64` alias.
+- **`exec format error`** on boot: the image architecture doesn't
+  match the host (e.g. an amd64 image forced onto an arm64 host via
+  `platform:`). Check `docker inspect <image> --format '{{.Architecture}}'`.
+- **App container restart-loops after a version jump**: check
+  `docker compose logs app` — the entrypoint logs the exact
+  migrate-on-boot failure; `/api/health` reports the same state as
+  JSON (its `counts` and `templates` fields tell you how far boot
+  got).
+- **Rolling back**: `CANVIX_IMAGE=ghcr.io/mir-ashiq/canvix:<previous-version>`
+  in `.env`, `docker compose -f docker-compose.prebuilt.yml up -d`.
+  Migrations are forward-only — rolling the binary back past a
+  migration requires restoring the dump taken before the upgrade
+  (see [BACKUP-AND-RESTORE.md](BACKUP-AND-RESTORE.md)); rolling
+  back one patch release that shipped no migration is safe.
+
+#### Backup / rollback quick reference (prebuilt stack)
+
+```bash
+# backup (all state lives in the canvix-db volume)
+docker compose -f docker-compose.prebuilt.yml exec db \
+  pg_dump -U canvix canvix > backup-$(date +%F).sql
+
+# restore into a fresh volume
+docker compose -f docker-compose.prebuilt.yml down
+docker volume rm canvix_canvix-db 2>/dev/null || true
+docker compose -f docker-compose.prebuilt.yml up -d db --wait
+cat backup-2026-11-29.sql | docker compose -f docker-compose.prebuilt.yml exec -T db \
+  psql -U canvix -d canvix
+docker compose -f docker-compose.prebuilt.yml up -d
+```
+
+On-demand test builds can be triggered from the Actions tab:
+**Release images → Run workflow**. Manual runs publish ONLY into the
+`test-`/`dev-` namespace (e.g. `test-rc1` → `test-rc1-amd64`,
+`test-rc1-arm64` and the unified `test-rc1`) — by construction they
+can never touch a version tag, `latest` or the arch aliases, even
+by asking for one (the rules live in `scripts/release-tags.sh`,
+regression-tested in `scripts/test-release-pipeline.sh` and the
+unit suite). Anything the build jobs push lands on internal
+`*-staging-*` tags first; user-visible tags are written once, at
+the end, from the digests that passed both native smoke tests.
 
 ## Operations
 
 - **Backup / restore** — the one-command `pg_dump` story, restore
   drill, and media GC: [`docs/BACKUP-AND-RESTORE.md`](BACKUP-AND-RESTORE.md).
   Docker equivalent: `docker compose exec db pg_dump -U canvix canvix > backup.sql`
-- **Upgrades** — `git pull && docker compose up -d --build`. The
-  entrypoint's migrate-on-boot makes every upgrade a rolling one; the
-  honest rollback caveat (forward-only migrations) is in
+- **Upgrades** — building from a checkout: `git pull && docker
+  compose up -d --build`; running the prebuilt image:
+  `docker compose -f docker-compose.prebuilt.yml pull && docker
+  compose -f docker-compose.prebuilt.yml up -d` (see § "Pull the
+  prebuilt image" above). The entrypoint's migrate-on-boot makes
+  every upgrade a rolling one; the honest rollback caveat
+  (forward-only migrations) is in
   [`docs/UPGRADING.md`](UPGRADING.md).
 - **Logs** — `docker compose logs -f app`. `CANVIX_LOG=requests`
   adds one JSON line per API request; everything is off by default

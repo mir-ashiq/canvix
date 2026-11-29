@@ -1,0 +1,87 @@
+# docker-compose.prebuilt.yml — the no-build self-host.
+#
+#   docker compose -f docker-compose.prebuilt.yml up -d
+#   → http://localhost:3000
+#
+# Identical stack to docker-compose.yml (postgres:17 + the app) but
+# the app is PULLED from GHCR instead of built from ./Dockerfile:
+# nothing is compiled on your host, upgrades are `docker compose
+# pull`, and the image you run is the exact one built — and native
+# smoke-tested on real amd64 + arm64 runners — by the release
+# workflow. See docs/DOCKER.md § "Pull the prebuilt image".
+#
+# Pin the tag for reproducible deployments: :v0.34.3 (a release) or
+# :latest (tracks the newest non-prerelease). Architecture-specific
+# tags (:v0.34.3-arm64, :latest-amd64 …) exist too; the plain tag
+# serves a multi-arch manifest, so the same line works on x64 and
+# arm64 hosts — Docker picks your architecture automatically.
+#
+# Bring your own database? Same story as docker-compose.yml: comment
+# the db service out, point DATABASE_URL at it, drop depends_on.
+#
+# First run note: if the GHCR package was just published, an
+# anonymous `docker pull` can 403 for the first minutes until the
+# package record propagates — retry, or check
+# https://github.com/mir-ashiq?tab=packages.
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: canvix
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env — see .env.docker.prebuilt.example}
+      POSTGRES_DB: canvix
+    volumes:
+      - canvix-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U canvix -d canvix"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  app:
+    # CANVIX_IMAGE: the tag to run (see .env.docker.prebuilt.example).
+    # Defaults to :latest — the newest official non-prerelease.
+    image: ${CANVIX_IMAGE:-ghcr.io/mir-ashiq/canvix:latest}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    # same contract as the build compose: the container is "healthy"
+    # only once the entrypoint finished migrate-on-boot AND the
+    # server answers /api/health — so `docker compose up --wait`
+    # (and every orchestrator watching health) gates on a fully
+    # booted Canvix, not just a running process. node is used for
+    # the probe (curl is not in the slim runner image); the
+    # start_period covers first-boot migrations + template sync.
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    environment:
+      # sslmode=disable: the in-network "db" hostname is not
+      # localhost, so db-url.ts would force TLS on it — pinned off
+      # because compose-internal Postgres is plaintext by design.
+      DATABASE_URL: ${DATABASE_URL:-postgresql://canvix:${POSTGRES_PASSWORD}@db:5432/canvix?sslmode=disable}
+      # ── optional: copy any of these from .env.docker.prebuilt.example ──
+      ZAI_BASE_URL: ${ZAI_BASE_URL:-}
+      ZAI_API_KEY: ${ZAI_API_KEY:-}
+      PEXELS_API_KEY: ${PEXELS_API_KEY:-}
+      PIXABAY_API_KEY: ${PIXABAY_API_KEY:-}
+      FREESOUND_API_KEY: ${FREESOUND_API_KEY:-}
+      CANVIX_MCP_TOKEN: ${CANVIX_MCP_TOKEN:-}
+      CANVIX_PLUGINS: ${CANVIX_PLUGINS:-}
+      CANVIX_RATE_LIMITS: ${CANVIX_RATE_LIMITS:-}
+      CANVIX_SSE_MAX_PER_IP: ${CANVIX_SSE_MAX_PER_IP:-}
+      CANVIX_LOG: ${CANVIX_LOG:-}
+      CANVIX_ERROR_WEBHOOK_URL: ${CANVIX_ERROR_WEBHOOK_URL:-}
+      CANVIX_TEMPLATE_SYNC: ${CANVIX_TEMPLATE_SYNC:-}
+      CANVIX_ADMIN_USERS: ${CANVIX_ADMIN_USERS:-}
+    ports:
+      - "${CANVIX_PORT:-3000}:3000"
+
+volumes:
+  canvix-db:

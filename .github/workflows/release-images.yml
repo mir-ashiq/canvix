@@ -447,11 +447,17 @@ jobs:
           echo "::group::manifest inspect $IMAGE:$VERSION"
           docker buildx imagetools inspect "$IMAGE:$VERSION"
           echo "::endgroup::"
-          # the inspect output must list BOTH platforms
-          docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Manifests}}' \
-            | grep -q 'linux/amd64' || { echo "::error::unified manifest missing linux/amd64"; exit 1; }
-          docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Manifests}}' \
-            | grep -q 'linux/arm64' || { echo "::error::unified manifest missing linux/arm64"; exit 1; }
+          # the inspect output must list BOTH platforms. The --format
+          # JSON serializes each platform as a nested object
+          # ("platform":{"architecture":"amd64","os":"linux"}) — grep
+          # for the architecture field, not the "linux/amd64" string
+          # the human-readable table prints (run 3 failed on exactly
+          # that mismatch while the manifest was actually correct).
+          JSON=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Manifests}}')
+          echo "$JSON" | grep -q '"architecture":"amd64"' \
+            || { echo "::error::unified manifest missing linux/amd64: $JSON"; exit 1; }
+          echo "$JSON" | grep -q '"architecture":"arm64"' \
+            || { echo "::error::unified manifest missing linux/arm64: $JSON"; exit 1; }
           echo "unified manifest carries both verified architectures"
 
   # GHCR packages are created PRIVATE by default on first push. The

@@ -144,7 +144,11 @@ body = json.loads(os.environ["BODY"])
 assert body.get("ok") is True, f"health not ok: {body}"
 db = body.get("database", {})
 assert db.get("kind") == "remote" and db.get("host") == "db", f"unexpected db: {db}"
-assert db.get("latencyMs", 999) < 500, f"db latency suspicious: {db}"
+# latencyMs lives in the separate "db" probe object (health?v=2),
+# not inside "database" — the first CI run failed exactly on this
+# misread (a missing key defaulted to 999 and tripped the check).
+latency = body.get("db", {}).get("latencyMs")
+assert latency is not None and latency < 500, f"db latency suspicious: {body.get('db')}"
 templates = body.get("templates", 0)
 assert templates >= 300, f"template library did not sync on boot: {templates}"
 assert body.get("v") == 2, f"health version drift: {body.get('v')}"

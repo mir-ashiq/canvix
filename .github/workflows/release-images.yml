@@ -1,12 +1,52 @@
-# Release images — native linux/arm64 build + compose smoke test, then
-# publish to GHCR. Runs when a GitHub release is published, or manually
-# via workflow_dispatch for on-demand builds (see docs/DOCKER.md).
+# Release images — build per architecture, smoke-test the exact
+# artifact natively, publish only what passed, then join a unified
+# multi-arch manifest.
 #
-# Kept ARM64-only for now — a unified multi-arch (amd64 + arm64) manifest
-# is planned as a follow-up. The x64 path stays covered by ci.yml's
-# per-push docker job.
+# Follow-up to #100 (the native ARM64 release builds it introduced,
+# credited to @wayangm — see #99): hardened release gating, full
+# AMD64-parity smoke testing, and the unified multi-arch manifest.
+#
+# Triggers:
+#   release(published)  — the official path. Only a successful,
+#                         NON-prerelease release may move the stable
+#                         aliases (latest, latest-arm64, latest-amd64).
+#                         Prereleases publish only their immutable
+#                         version tags — early adopters can pull them,
+#                         `latest` stays on the last stable release.
+#   workflow_dispatch   — manual test builds. They publish ONLY the
+#                         requested tag (default `test`), NEVER any
+#                         stable alias — a manual run can never
+#                         clobber latest/latest-arm64.
+#
+# Pipeline shape (build-once / test-once / publish-once — the smoke
+# test runs against the EXACT artifact that is pushed, loaded from the
+# build cache, never rebuilt):
+#
+#   resolve → build-amd64 ─┐
+#                          ├→ (both green) → join-manifest → make-public
+#   resolve → build-arm64 ─┘
+#
+#   build-<arch>: buildx → local/dockerd cache (no push) →
+#                 docker-smoke-test.sh on the native runner, with
+#                 EXPECT_ARCH=<arch> so an emulated or mis-tagged
+#                 build cannot pass for a native one → push the
+#                 already-verified image (cache-from hits, layers are
+#                 byte-identical to what was tested) → SBOM + provenance
+#                 attestations + cosign signature.
+#
+#   join-manifest: runs only after BOTH per-arch jobs are green, so a
+#                 unified `latest` / `<version>` manifest can never
+#                 reference an architecture that failed its native
+#                 smoke test.
+#
+# Supply chain: every third-party action is pinned to a full commit
+# SHA (tags are mutable; a re-pointed tag is a repo-takeover vector).
+# SBOM (SPDX) + provenance come from buildx's built-in attestations
+# (SLSA-derived, pushed with the image, verifiable via
+# `docker buildx imagetools inspect`); cosign keyless-signs the pushed
+# digests. GITHUB_TOKEN gets the least privilege each job needs.
 
-name: Release images (arm64)
+name: Release images
 
 on:
   release:
@@ -14,81 +54,352 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Image tag to publish when run manually (defaults to "test")'
+        description: 'Image tag to publish when run manually (defaults to "test"). Manual runs NEVER move latest/latest-arm64/latest-amd64.'
         required: false
         default: 'test'
         type: string
 
+# Least privilege: every job gets contents:read for checkout.
+# packages:write lives on the build/join jobs (they push); the top
+# level grants only the read everything needs. attestations and
+# id-token live only on the build jobs that use them.
 permissions:
   contents: read
-  packages: write
 
+# ONE publishing pipeline at a time, globally. The group is constant
+# (not per-event/per-ref like #100's) so a manual test build cannot
+# race a release on the same stable tag: a queued run waits for the
+# running one instead of interleaving pushes. cancel-in-progress is
+# off deliberately — an in-flight release is never killed by a queue
+# of manual runs (and vice versa); they serialize.
 concurrency:
-  group: release-images-${{ github.event_name }}-${{ github.ref }}
+  group: release-images-publishing
   cancel-in-progress: false
 
 jobs:
-  arm64:
-    name: arm64 — build, native smoke test, publish
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+  resolve:
+    name: resolve tags & aliases
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      owner: ${{ steps.tags.outputs.owner }}
+      version: ${{ steps.tags.outputs.version }}
+      immutable_tags: ${{ steps.tags.outputs.immutable_tags }}
+      stable_alias: ${{ steps.tags.outputs.stable_alias }}
+      arch_tags: ${{ steps.tags.outputs.arch_tags }}
+      push: ${{ steps.tags.outputs.push }}
+      is_official_release: ${{ steps.tags.outputs.is_official_release }}
     steps:
-      - name: Check out the repo
-        uses: actions/checkout@v4
-
-      - name: Resolve image tags
-        id: meta
+      - name: Resolve and sanitize the image tags
+        id: tags
         env:
           EVENT_NAME: ${{ github.event_name }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease }}
           INPUT_TAG: ${{ inputs.tag }}
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
         run: |
+          set -euo pipefail
+
+          # GHCR image paths must be lowercase (a mixed-case owner
+          # would 400 on push) — compute it once here, use it
+          # everywhere below
+          OWNER=$(printf '%s' "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "owner=$OWNER" >> "$GITHUB_OUTPUT"
           if [ "$EVENT_NAME" = "release" ]; then
-            echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+            raw="$RELEASE_TAG"
           else
-            echo "release_tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+            raw="${INPUT_TAG:-test}"
           fi
 
+          # sanitize: strip, lowercase, allow ONE leading v, then
+          # [a-z0-9] groups joined by . _ - ; max 64 chars (the
+          # registry tag grammar minus the exotic prefixes). Anything
+          # else (injection, tag-squatting "latest", whitespace,
+          # unicode) is a hard error, not a silent rename.
+          clean=$(printf '%s' "$raw" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g' | tr '[:upper:]' '[:lower:]' | sed -E 's/^v//')
+          if ! printf '%s' "$clean" | grep -EqE '^[a-z0-9]+([._-][a-z0-9]+)*$'; then
+            echo "::error::invalid tag '$raw' — use letters, digits, '.', '_', '-' (e.g. v0.34.4 or test-rc1); 'latest'/'test' style aliases are managed by the workflow"
+            exit 1
+          fi
+          if [ ${#clean} -gt 64 ]; then
+            echo "::error::tag too long (${#clean} > 64 chars)"
+            exit 1
+          fi
+
+          # 'latest' as a manual input or release tag would collide
+          # with the workflow-managed stable alias
+          if [ "$clean" = "latest" ] || [ "$clean" = "latest-arm64" ] || [ "$clean" = "latest-amd64" ]; then
+            echo "::error::tag '$clean' is a workflow-managed stable alias — the pipeline decides when it moves"
+            exit 1
+          fi
+
+          echo "version=$clean" >> "$GITHUB_OUTPUT"
+
+          if [ "$EVENT_NAME" = "release" ]; then
+            # official release: immutable version tag always; stable
+            # aliases move ONLY on non-prereleases
+            echo "immutable_tags=$clean" >> "$GITHUB_OUTPUT"
+            if [ "$RELEASE_PRERELEASE" = "true" ]; then
+              echo "stable_alias=" >> "$GITHUB_OUTPUT"
+            else
+              echo "stable_alias=latest" >> "$GITHUB_OUTPUT"
+            fi
+            echo "is_official_release=true" >> "$GITHUB_OUTPUT"
+          else
+            # manual test build: the requested tag ONLY. No stable
+            # alias — this is the #100 hardening rule: test builds
+            # can never overwrite latest-arm64 (or latest).
+            echo "immutable_tags=$clean" >> "$GITHUB_OUTPUT"
+            echo "stable_alias=" >> "$GITHUB_OUTPUT"
+            echo "is_official_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: build ${{ matrix.arch }} — smoke-test the exact artifact
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    needs: [resolve]
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
+    outputs:
+      # matrix legs overwrite each other in a shared outputs block —
+      # the last leg to finish would win for BOTH names. Instead each
+      # leg appends "<arch>=sha256:…" lines to one file-backed output,
+      # and the join job parses the matching line.
+      digests: ${{ steps.collect.outputs.digests }}
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Same flow as ci.yml's x64 docker job, but on real arm64 hardware:
-      # build via compose, boot the stack, then probe /api/health until
-      # the entrypoint's migrate-on-boot has settled.
-      - name: Native compose smoke test (arm64)
-        env:
-          SMOKE_PASS: ci-arm64-smoke-passphrase-1
-        run: |
-          cp .env.docker.example .env
-          sed -i "s/change-me-to-a-long-random-secret/$SMOKE_PASS/" .env
-          docker compose up -d --wait --wait-timeout 240
-          ok=0
-          for i in $(seq 1 30); do
-            if curl -fsS --max-time 10 http://127.0.0.1:3000/api/health; then ok=1; break; fi
-            echo "waiting for the app (attempt $i/30)…"
-            sleep 5
-          done
-          [ "$ok" = "1" ] || { echo "::error::/api/health never went ok"; exit 1; }
-          curl -fsS --max-time 10 "http://127.0.0.1:3000/api/health?v=2"
-          docker compose down -v --remove-orphans
-
-      - name: Build & push linux/arm64 image
-        uses: docker/build-push-action@v6
+      # BUILD ONCE, TEST THAT EXACT ARTIFACT, PUSH IT WITHOUT
+      # REBUILDING. #100 built via compose, smoke-tested that, then
+      # let build-push-action rebuild for the push — the published
+      # image was never the tested one. Here buildx builds into the
+      # docker driver's cache (no push), the smoke test runs THAT
+      # image, and the push step's cache-from hits the same layers,
+      # so the digest that lands on GHCR is the digest that passed
+      # the smoke test.
+      - name: Build the image (no push — cache only)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: linux/arm64
+          platforms: ${{ matrix.platform }}
+          push: false
+          load: true
+          tags: canvix-smoke:${{ github.run_id }}-${{ matrix.arch }}
+          cache-from: type=gha,scope=build-${{ matrix.arch }}
+          cache-to: type=gha,scope=build-${{ matrix.arch }},mode=max
+
+      # Full AMD64-parity smoke test on the native runner
+      # (scripts/docker-smoke-test.sh is the same script ci.yml's
+      # per-push docker job runs): postgres up, migrate-on-boot, the
+      # 366-template sync, health?v=2 JSON, register + session, full
+      # container restart + data persistence, landing page, both
+      # funding files, and — on this job — the guarantee that the
+      # image architecture really is the matrix arch (an emulated or
+      # mis-tagged build cannot pass for a native one).
+      - name: Native smoke test (${{ matrix.arch }})
+        env:
+          IMAGE: canvix-smoke:${{ github.run_id }}-${{ matrix.arch }}
+          EXPECT_ARCH: ${{ matrix.arch }}
+        run: scripts/docker-smoke-test.sh
+
+      - name: Push the verified image (no rebuild — cache hit)
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
           push: true
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/canvix:${{ steps.meta.outputs.release_tag }}-arm64
-            ghcr.io/${{ github.repository_owner }}/canvix:latest-arm64
+          # immutable per-arch tag: <version>-arm64 / <version>-amd64
+          # (+ the arch's stable alias on official non-prereleases)
+          tags: ghcr.io/${{ needs.resolve.outputs.owner }}/canvix:${{ needs.resolve.outputs.immutable_tags }}-${{ matrix.arch }}${{ needs.resolve.outputs.stable_alias != '' && format(',ghcr.io/{0}/canvix:{1}-{2}', needs.resolve.outputs.owner, needs.resolve.outputs.stable_alias, matrix.arch) || '' }}
           labels: |
+            org.opencontainers.image.title=Canvix
+            org.opencontainers.image.description=Canvix — collaborative design workspace (official image)
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ needs.resolve.outputs.immutable_tags }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=build-${{ matrix.arch }}
+          # provenance + SBOM attestations pushed with the image
+          provenance: mode=max
+          sbom: true
+
+      # Keyless signing of the exact pushed digest (identity-based,
+      # Fulcio cert + Rekor log entry — verifiable with
+      # `cosign verify ghcr.io/mir-ashiq/canvix@sha256:...`).
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign the pushed image digest
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          TAGS: ${{ needs.resolve.outputs.immutable_tags }}-${{ matrix.arch }}
+        run: |
+          cosign sign --yes \
+            "ghcr.io/${{ needs.resolve.outputs.owner }}/canvix@${DIGEST}"
+
+      - name: Image size & digest (for the release report)
+        run: |
+          echo "## ${{ matrix.arch }} image" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- tag: \`${{ needs.resolve.outputs.immutable_tags }}-${{ matrix.arch }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- digest: \`${{ steps.push.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"
+          docker image inspect "ghcr.io/${{ needs.resolve.outputs.owner }}/canvix:${{ needs.resolve.outputs.immutable_tags }}-${{ matrix.arch }}" \
+            --format '- size: {{.Size}} bytes (compressed on registry; run \`docker images\` after pull for local size)' >> "$GITHUB_STEP_SUMMARY" || true
+
+      # each matrix leg appends "arch=sha256:…" — the join job parses
+      # the matching line (a shared output NAME would be overwritten
+      # by whichever leg finishes last)
+      - name: Collect this leg's digest for the join job
+        id: collect
+        run: |
+          echo "digests<<EOF_${{ matrix.arch }}" >> "$GITHUB_OUTPUT"
+          echo "${{ matrix.arch }}=${{ steps.push.outputs.digest }}" >> "$GITHUB_OUTPUT"
+          echo "EOF_${{ matrix.arch }}" >> "$GITHUB_OUTPUT"
+
+  join-manifest:
+    name: join the unified multi-arch manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [resolve, build]
+    if: needs.build.result == 'success'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The unified OCI image index. Runs ONLY after both per-arch
+      # builds passed their native smoke tests (needs.build.result ==
+      # 'success' with fail-fast:false means both matrix legs are
+      # green), so `docker pull canvix:latest` on any host resolves
+      # to an architecture that was actually verified — a failing
+      # arch fails the release instead of shipping a broken manifest
+      # entry.
+      #
+      # Tags: the immutable <version> (always) and `latest` (only on
+      # official non-prerelease releases — manual test runs join only
+      # their requested tag, never the stable alias).
+      - name: Create and push the manifest list
+        env:
+          DIGESTS: ${{ needs.build.outputs.digests }}
+        run: |
+          IMAGE="ghcr.io/${{ needs.resolve.outputs.owner }}/canvix"
+          VERSION="${{ needs.resolve.outputs.immutable_tags }}"
+          STABLE="${{ needs.resolve.outputs.stable_alias }}"
+
+          set -euo pipefail
+
+          # parse the per-arch digest lines the build legs collected
+          # ("amd64=sha256:…" / "arm64=sha256:…" — one line each)
+          AMD64_DIGEST=$(printf '%s\n' "$DIGESTS" | sed -n 's/^amd64=//p')
+          ARM64_DIGEST=$(printf '%s\n' "$DIGESTS" | sed -n 's/^arm64=//p')
+          [ -n "$AMD64_DIGEST" ] || { echo "::error::amd64 digest missing from the build outputs"; exit 1; }
+          [ -n "$ARM64_DIGEST" ] || { echo "::error::arm64 digest missing from the build outputs"; exit 1; }
+
+          # digests, not tags: the manifest pins the EXACT verified
+          # builds — a later re-push of <version>-arm64 can never
+          # silently change what the unified tag serves
+          TARGETS=()
+          [ -n "$STABLE" ] && TARGETS+=("$IMAGE:$VERSION" "$IMAGE:$STABLE") || TARGETS+=("$IMAGE:$VERSION")
+
+          for t in "${TARGETS[@]}"; do
+            docker buildx imagetools create \
+              --tag "$t" \
+              "$IMAGE@$AMD64_DIGEST" \
+              "$IMAGE@$ARM64_DIGEST"
+            echo "joined: $t"
+            echo "  ← amd64 $AMD64_DIGEST"
+            echo "  ← arm64 $ARM64_DIGEST"
+          done
+
+      - name: Verify the unified manifest
+        run: |
+          IMAGE="ghcr.io/${{ needs.resolve.outputs.owner }}/canvix"
+          VERSION="${{ needs.resolve.outputs.immutable_tags }}"
+          echo "::group::manifest inspect $IMAGE:$VERSION"
+          docker buildx imagetools inspect "$IMAGE:$VERSION"
+          echo "::endgroup::"
+          # the inspect output must list BOTH platforms
+          docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Manifests}}' \
+            | grep -q 'linux/amd64' || { echo "::error::unified manifest missing linux/amd64"; exit 1; }
+          docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Manifests}}' \
+            | grep -q 'linux/arm64' || { echo "::error::unified manifest missing linux/arm64"; exit 1; }
+          echo "unified manifest carries both verified architectures"
+
+  # GHCR packages are created PRIVATE by default on first push. The
+  # whole point of publishing is anonymous `docker pull` — this step
+  # flips the package to public via the REST API. Idempotent: if the
+  # package is already public the call succeeds with 200 (the API
+  # accepts the same visibility it already has).
+  #
+  # NOTE: on the workflow's FIRST successful run, the package does
+  # not exist until the build job pushes it; this job runs after, so
+  # the call lands on an existing package.
+  make-public:
+    name: ensure the GHCR package is publicly pullable
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [join-manifest]
+    if: needs.join-manifest.result == 'success'
+    # PATCH /user/packages/container/canvix needs packages:write
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Set package visibility to public
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # GITHUB_TOKEN is repository-scoped; the packages API
+          # accepts it for packages owned by this repository.
+          # Requires 'packages:write' — granted at job level below.
+          set -euo pipefail
+          # retry: the registry's package record can lag the push by
+          # a few seconds on first creation
+          for i in 1 2 3 4 5; do
+            code=$(curl -s -o /tmp/pkg.json -w '%{http_code}' -X PATCH \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/user/packages/container/canvix" \
+              -d '{"visibility":"public"}') || code=000
+            if [ "$code" = "200" ]; then
+              echo "package visibility: public (HTTP 200)"
+              exit 0
+            fi
+            echo "visibility patch returned HTTP $code (attempt $i/5) — $(cat /tmp/pkg.json 2>/dev/null | head -c 200)"
+            sleep 10
+          done
+          echo "::error::could not set the GHCR package to public — pull it manually: Settings → Packages → canvix → Change visibility"
+          exit 1

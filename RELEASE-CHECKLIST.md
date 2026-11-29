@@ -40,6 +40,7 @@ The `.gitignore` incident: `git add` **silently skips** ignored paths — a rout
 - [ ] `npm run build` — the production-build guard (added v0.16.1 after the edge-instrumentation Prisma regression); if targeting Cloudflare, also `npm run verify:deploy` for the Workers bundle-size ceiling (~3 MB gz).
 - [ ] e2e (needs a reachable `DATABASE_URL`): `npm run test:ui` — the 32-spec Playwright suite; optional gated suites when touched: plugins (`PLAYWRIGHT_PLUGINS=1`), stock video (`PLAYWRIGHT_STOCK_VIDEO=1`).
 - [ ] Tag and push: `git tag vX.Y.Z && git push origin main --tags`, cut the GitHub Release from the changelog entry.
+- [ ] Container images: publishing the GitHub Release triggers **Release images** (`.github/workflows/release-images.yml`) — native amd64 + arm64 builds, each smoke-tested on its own hardware via `scripts/docker-smoke-test.sh`, then pushed to GHCR (`<version>-amd64`, `<version>-arm64`, unified multi-arch `<version>`; `latest*` aliases move only on non-prereleases) and keyless-signed. Watch the run green before announcing; the step summary carries per-arch digests + sizes. Prereleases publish only the immutable `<version>` tags, never `latest`.
 - [ ] Post-deploy verification on the live instance: `/api/health?v=2` returns `"ok":true` with fresh counts; the release's own headline features work in the deployed build (the v0.23.1 lesson: verify *on the deployment*, not just locally).
 
 ## 5. Security releases (coordinated disclosure)

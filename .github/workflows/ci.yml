@@ -198,90 +198,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # POSTGRES_PASSWORD is the only required variable. Compose's
-      # ${VAR:?msg} interpolation fires on EVERY compose command —
-      # `build` included — so the .env must exist before any of them
-      # (the first CI run failed exactly here: build before .env).
-      - name: Write the compose .env
-        run: echo "POSTGRES_PASSWORD=ci-smoke-password" > .env
-
-      - name: Build the app image (multi-stage, standalone)
-        run: docker compose build app
-
-      - name: Bring the stack up (pg17 + app, migrate-on-boot)
-        run: |
-          docker compose up -d --wait
-          # --wait: blocks until both containers are healthy, i.e.
-          # the entrypoint already ran migrate deploy + the server
-          # answered /api/health inside the container healthcheck.
-
-      - name: Assert /api/health is fully green (migrated + seeded)
-        run: |
-          for i in $(seq 1 30); do
-            BODY=$(curl -fsS http://localhost:3000/api/health 2>/dev/null) && break
-            sleep 2
-          done
-          echo "health: $BODY"
-          # heredoc-fed python: no shell interpolation headaches. The
-          # compose db hostname "db" classifies as remote (only
-          # localhost is local) — expected inside the compose network.
-          BODY="$BODY" python3 - <<'PY'
-          import json, os
-          body = json.loads(os.environ["BODY"])
-          assert body.get("ok") is True, f"health not ok: {body}"
-          db = body.get("database", {})
-          assert db.get("kind") == "remote" and db.get("host") == "db", f"unexpected db: {db}"
-          templates = body.get("templates", 0)
-          assert templates >= 300, f"template library did not sync on boot: {templates}"
-          print(f"health green: {templates} templates, db host {db.get('host')}")
-          PY
-
-      - name: Register an account through the real route
-        run: |
-          RESP=$(curl -sS -o /tmp/reg.json -c /tmp/reg-cookies.txt -w '%{http_code}' \
-            -H 'Content-Type: application/json' \
-            -d '{"username":"docker-smoke","password":"ci-smoke-passphrase-1"}' \
-            http://localhost:3000/api/auth/register)
-          echo "register: $RESP $(cat /tmp/reg.json)"
-          [ "$RESP" = "201" ] || { echo "register failed"; exit 1; }
-          # and the session cookie it issued actually authenticates
-          AUTH=$(curl -sS -o /tmp/me.json -b /tmp/reg-cookies.txt -w '%{http_code}' \
-            http://localhost:3000/api/auth/me)
-          echo "me (with session): $AUTH $(cat /tmp/me.json)"
-          [ "$AUTH" = "200" ] || { echo "session did not authenticate"; exit 1; }
-
-      - name: Landing page serves
-        run: |
-          CODE=$(curl -sS -o /dev/null -w '%{http_code}' http://localhost:3000/)
-          echo "landing: $CODE"
-          [ "$CODE" = "200" ]
-
-      - name: Funding-manifest verification file serves (v0.29.5)
-        run: |
-          # fundingjson.org cross-domain ownership verification: the
-          # standalone PRODUCTION server must serve public/.well-known/
-          # statically (dev-mode serving is covered by the e2e smoke).
-          # v0.32.7: the file lists every fetchable form of the manifest
-          # URL — the checkers do exact-string membership, so diff the
-          # served bytes against the committed file (all six forms).
-          curl -fsS http://localhost:3000/.well-known/funding-manifest-urls -o /tmp/wk
-          cat /tmp/wk
-          diff /tmp/wk public/.well-known/funding-manifest-urls \
-            || { echo "well-known file wrong or missing"; exit 1; }
-
-      - name: Funding-manifest domain copy serves (v0.32.7)
-        run: |
-          # canvix.app/funding.json — the domain-hosted manifest copy
-          # (byte-identical to the repository manifest, asserted by the
-          # unit test). The production container must serve it too.
-          curl -fsS http://localhost:3000/funding.json -o /tmp/fj
-          diff /tmp/fj funding.json || { echo "funding.json copy wrong or missing"; exit 1; }
-
-      - name: Assert the stack is clean after down
-        if: always()
-        run: |
-          # .env must exist for ANY compose command (the required-
-          # variable interpolation above) — re-create it in case an
-          # earlier step failed before the Write step ran
-          [ -f .env ] || echo "POSTGRES_PASSWORD=ci-smoke-password" > .env
-          docker compose down -v --remove-orphans
+      # The full compose smoke test now lives in ONE shared script —
+      # scripts/docker-smoke-test.sh — so this per-push amd64 job and
+      # the release workflow's native arm64 job can never drift apart
+      # (release-images.yml runs the same script with IMAGE=<built>
+      # and EXPECT_ARCH=<arch>). What the release image must survive,
+      # the CI image must survive too. The script covers everything
+      # the old inline steps did (env setup, compose build, boot with
+      # --wait, health?v=2 JSON assertions, register + session,
+      # landing, both funding files, guaranteed down -v) plus the
+      # container-restart data-persistence check the release path
+      # needs. Logs print automatically on failure.
+      - name: Compose smoke test (build, boot, verify, teardown)
+        run: scripts/docker-smoke-test.sh

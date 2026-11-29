@@ -3,6 +3,53 @@
 All notable changes to Canvix will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+### Fixed — v0.34.4: hardened release images — the multi-arch pipeline on top of PR #100's native ARM64 builds
+
+The native ARM64 release publishing from PR #100 (itself born from
+issue #99, root-caused and hardware-verified by @wayangm) grew the
+other half of the promise: a unified multi-arch `ghcr.io/mir-ashiq/canvix`
+and release gating that cannot publish an unverified image.
+
+- **Build once, test that exact artifact, publish it without
+  rebuilding.** PR #100 smoke-tested the compose-built image but
+  pushed a *rebuilt* one; now buildx builds into the cache, the
+  smoke test runs THAT image, and the push step's cache-from hits
+  the same layers — the digest that lands on GHCR is the digest
+  that passed.
+- **Full native smoke parity.** The release smoke test was a health
+  probe; it is now the same script the per-push CI job runs —
+  `scripts/docker-smoke-test.sh`: postgres up, migrate-on-boot,
+  the 366-template sync, health?v=2 JSON, register + session, a
+  full container restart proving data persistence, landing page,
+  both funding files, plus an architecture assertion so an emulated
+  build cannot pass for a native one. amd64 and arm64 verification
+  can no longer drift apart — one script, two runners.
+- **Stable aliases are release-gated.** Manual test builds (the
+  workflow_dispatch `test` tag) can never overwrite `latest`,
+  `latest-arm64` or `latest-amd64`; prereleases publish only their
+  immutable `<version>` tags. Manual tags are validated against the
+  registry grammar (lowercase, `[a-z0-9._-]`, ≤ 64 chars) before
+  anything runs, and a global concurrency group serializes all
+  publishing runs so two workflows can't race the same alias.
+- **Multi-arch manifest, digest-pinned.** After BOTH per-arch builds
+  pass their native smoke tests, a join step creates the unified
+  `<version>` (+ `latest` on stable releases) manifest from the
+  exact verified digests — `docker pull canvix:latest` on any host
+  resolves to an architecture that was actually tested.
+- **Supply chain.** Every third-party action pinned to a full commit
+  SHA; per-job least-privilege permissions; SBOM (SPDX) + provenance
+  attestations pushed with each image; cosign keyless signatures on
+  the published digests; a make-public step so the GHCR package is
+  anonymously pullable from its first release.
+- **The no-build self-host.** `docker-compose.prebuilt.yml` +
+  `.env.docker.prebuilt.example`: postgres + the pulled image,
+  nothing compiled on the host. docs/DOCKER.md gained the full
+  prebuilt guide — host matrix (Oracle Ampere, AWS Graviton,
+  Hetzner ARM, Apple Silicon, Raspberry Pi 5), version pinning,
+  pull-only upgrades, backup/rollback for the prebuilt stack, and
+  troubleshooting. RELEASE-CHECKLIST.md documents the image pipeline
+  as a release step.
+
 ### Fixed — v0.34.3: the arm64 self-host build (issue #99) — openssl detection + the arch-agnostic toolchain guard
 
 `docker compose up -d --build` failed on **linux/arm64** hosts at the

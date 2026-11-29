@@ -48,6 +48,19 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    # same contract as the build compose: the container is "healthy"
+    # only once the entrypoint finished migrate-on-boot AND the
+    # server answers /api/health — so `docker compose up --wait`
+    # (and every orchestrator watching health) gates on a fully
+    # booted Canvix, not just a running process. node is used for
+    # the probe (curl is not in the slim runner image); the
+    # start_period covers first-boot migrations + template sync.
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     environment:
       # sslmode=disable: the in-network "db" hostname is not
       # localhost, so db-url.ts would force TLS on it — pinned off

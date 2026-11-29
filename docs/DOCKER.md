@@ -140,14 +140,18 @@ migrate deploy --schema /app/prisma/schema.prisma` once per upgrade.
 
 Every release publishes official images to GHCR, built and
 **smoke-tested on the native hardware** for both architectures
-before anything is pushed — the same full stack test (postgres,
-migrate-on-boot, the 366-template sync, health JSON, register +
-session, restart persistence, funding files;
-`scripts/docker-smoke-test.sh`) runs on an amd64 runner AND a real
-arm64 runner (`ubuntu-24.04-arm`), and only images that passed get
-published. The plain tags serve a unified multi-arch manifest, so
-the same line works on x64 and arm64 hosts — Docker picks your
-architecture automatically:
+before anything user-visible is published. The pipeline is
+staging → verify → promote: each architecture builds to an internal
+staging tag, the **exact pushed digest** is pulled back from the
+registry and runs the full stack test (postgres, migrate-on-boot,
+the 366-template sync, health JSON, register + session, restart
+persistence, funding files; `scripts/docker-smoke-test.sh`) on an
+amd64 runner AND a real arm64 runner (`ubuntu-24.04-arm`) — and
+only after both digests pass are the release tags, the stable
+aliases and the unified multi-arch manifest created, pointing at
+those exact verified digests. The plain tags serve the unified
+manifest, so the same line works on x64 and arm64 hosts — Docker
+picks your architecture automatically:
 
 ```
 ghcr.io/mir-ashiq/canvix:latest          # newest non-prerelease (multi-arch)
@@ -194,15 +198,20 @@ override above instead of building).
 
 #### Verified per architecture — not just built
 
-Each published image carries SBOM + provenance attestations and a
-cosign keyless signature; the release workflow's join step only
-creates the unified `latest`/`<version>` manifest after BOTH
-architecture builds passed their native smoke tests, pinning the
-exact verified digests. To verify what you pulled:
+Each published image carries SBOM + provenance attestations and
+cosign keyless signatures — on the per-architecture images AND the
+unified multi-arch index. The promote stage creates the unified
+`latest`/`v<version>` manifest only after BOTH architectures passed
+their native smoke tests on the exact pushed digests, and it
+re-verifies the manifest structure (one linux/amd64 + one
+linux/arm64 entry, each mapping to a verified digest, plus an
+attestation manifest per arch) before finishing. To verify what
+you pulled:
 
 ```bash
 docker buildx imagetools inspect ghcr.io/mir-ashiq/canvix:latest   # both platforms listed
 docker inspect ghcr.io/mir-ashiq/canvix:latest --format '{{.Architecture}}'  # your arch
+# signatures are keyless — verify anonymously, no keys needed:
 cosign verify ghcr.io/mir-ashiq/canvix:latest 2>/dev/null || \
   echo "cosign not installed — attestation verification optional"
 ```
@@ -276,9 +285,16 @@ cat backup-2026-11-29.sql | docker compose -f docker-compose.prebuilt.yml exec -
 docker compose -f docker-compose.prebuilt.yml up -d
 ```
 
-On-demand test builds (a custom tag such as `test`, never touching
-`latest` or the arch aliases) can be triggered from the Actions
-tab: **Release images → Run workflow**.
+On-demand test builds can be triggered from the Actions tab:
+**Release images → Run workflow**. Manual runs publish ONLY into the
+`test-`/`dev-` namespace (e.g. `test-rc1` → `test-rc1-amd64`,
+`test-rc1-arm64` and the unified `test-rc1`) — by construction they
+can never touch a version tag, `latest` or the arch aliases, even
+by asking for one (the rules live in `scripts/release-tags.sh`,
+regression-tested in `scripts/test-release-pipeline.sh` and the
+unit suite). Anything the build jobs push lands on internal
+`*-staging-*` tags first; user-visible tags are written once, at
+the end, from the digests that passed both native smoke tests.
 
 ## Operations
 

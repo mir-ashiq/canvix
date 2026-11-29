@@ -12,10 +12,15 @@ and release gating that cannot publish an unverified image.
 
 - **Build once, test that exact artifact, publish it without
   rebuilding.** PR #100 smoke-tested the compose-built image but
-  pushed a *rebuilt* one; now buildx builds into the cache, the
-  smoke test runs THAT image, and the push step's cache-from hits
-  the same layers — the digest that lands on GHCR is the digest
-  that passed.
+  pushed a *rebuilt* one. The first pass of this PR still relied on
+  a second buildx invocation reusing the layer cache — a cache hit
+  is not a cryptographic identity guarantee. Now each architecture
+  pushes ONLY an internal staging tag, records the pushed DIGEST,
+  pulls that exact digest back from the registry (anonymously), and
+  runs the full native smoke test on it; the promote stage then
+  writes every user-visible tag as a registry-side operation on
+  those verified digests. The tested artifact IS the published
+  artifact, by digest.
 - **Full native smoke parity.** The release smoke test was a health
   probe; it is now the same script the per-push CI job runs —
   `scripts/docker-smoke-test.sh`: postgres up, migrate-on-boot,
@@ -24,23 +29,39 @@ and release gating that cannot publish an unverified image.
   both funding files, plus an architecture assertion so an emulated
   build cannot pass for a native one. amd64 and arm64 verification
   can no longer drift apart — one script, two runners.
-- **Stable aliases are release-gated.** Manual test builds (the
-  workflow_dispatch `test` tag) can never overwrite `latest`,
-  `latest-arm64` or `latest-amd64`; prereleases publish only their
-  immutable `<version>` tags. Manual tags are validated against the
-  registry grammar (lowercase, `[a-z0-9._-]`, ≤ 64 chars) before
-  anything runs, and a global concurrency group serializes all
-  publishing runs so two workflows can't race the same alias.
-- **Multi-arch manifest, digest-pinned.** After BOTH per-arch builds
-  pass their native smoke tests, a join step creates the unified
-  `<version>` (+ `latest` on stable releases) manifest from the
-  exact verified digests — `docker pull canvix:latest` on any host
-  resolves to an architecture that was actually tested.
+- **Stable aliases are release-gated — and version tags are
+  protected.** Manual dispatch runs publish ONLY into a `test-`/`dev-`
+  namespace (validated by `scripts/release-tags.sh`: asking for
+  `0.34.3`, `v0.34.3`, `latest` or any alias is rejected, not
+  honored); prereleases publish only their immutable `v<version>`
+  tags; and ALL alias writes moved into the single promote stage, so
+  `latest`/`latest-amd64`/`latest-arm64` move together, only after
+  both architectures passed. Release tags keep their leading `v`
+  (`v0.34.3`, `v0.34.3-arm64` — the documented convention). A global
+  concurrency group serializes all publishing runs.
+- **Multi-arch manifest, digest-pinned and structurally verified.**
+  The promote stage creates the unified `v<version>` (+ `latest` on
+  stable releases) manifest from the exact verified digests and then
+  re-verifies it as structured JSON: exactly one linux/amd64 and one
+  linux/arm64 entry, each mapping to a verified digest, plus an
+  attestation manifest per arch. `docker pull canvix:latest` on any
+  host resolves to an architecture that was actually tested.
 - **Supply chain.** Every third-party action pinned to a full commit
   SHA; per-job least-privilege permissions; SBOM (SPDX) + provenance
   attestations pushed with each image; cosign keyless signatures on
-  the published digests; a make-public step so the GHCR package is
-  anonymously pullable from its first release.
+  the per-arch images AND the unified index, each signature verified
+  against the workflow's own OIDC identity before the run finishes;
+  a verify-public job proving the promoted tag answers an anonymous
+  registry round-trip; and the end-user install path itself
+  exercised in-pipeline — an anonymous pull of the promoted tag plus
+  the full smoke suite through `docker-compose.prebuilt.yml`.
+- **Regression tests for the promotion logic.**
+  `scripts/test-release-pipeline.sh` (32 fixtures: version-tag
+  protection, namespace enforcement, alias rules, prerelease
+  isolation, injection attempts, workflow structural invariants) +
+  `src/lib/release-pipeline.test.ts` run it inside the unit suite,
+  so a refactor that quietly reintroduces any of these defects fails
+  `npm test`.
 - **The no-build self-host.** `docker-compose.prebuilt.yml` +
   `.env.docker.prebuilt.example`: postgres + the pulled image,
   nothing compiled on the host. docs/DOCKER.md gained the full

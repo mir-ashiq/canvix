@@ -155,9 +155,9 @@ jobs:
             echo "is_official_release=false" >> "$GITHUB_OUTPUT"
           fi
 
-  build:
-    name: build ${{ matrix.arch }} — smoke-test the exact artifact
-    runs-on: ${{ matrix.runner }}
+  build-amd64:
+    name: build amd64 — smoke-test the exact artifact
+    runs-on: ubuntu-latest
     timeout-minutes: 75
     needs: [resolve]
     permissions:
@@ -165,22 +165,15 @@ jobs:
       packages: write
       attestations: write
       id-token: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-latest
-            platform: linux/amd64
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-            platform: linux/arm64
     outputs:
-      # matrix legs overwrite each other in a shared outputs block —
-      # the last leg to finish would win for BOTH names. Instead each
-      # leg appends "<arch>=sha256:…" lines to one file-backed output,
-      # and the join job parses the matching line.
-      digests: ${{ steps.collect.outputs.digests }}
+      # a matrix job's outputs are merged last-leg-wins — the join job
+      # would see only one arch's digest (exactly what happened on the
+      # first dispatch run). Two explicit jobs, two explicit outputs;
+      # the join fails loudly if either is missing.
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      ARCH: amd64
+      PLATFORM: linux/amd64
     steps:
       - name: Check out the repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -207,12 +200,12 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: ${{ matrix.platform }}
+          platforms: ${{ env.PLATFORM }}
           push: false
           load: true
-          tags: canvix-smoke:${{ github.run_id }}-${{ matrix.arch }}
-          cache-from: type=gha,scope=build-${{ matrix.arch }}
-          cache-to: type=gha,scope=build-${{ matrix.arch }},mode=max
+          tags: canvix-smoke:${{ github.run_id }}-${{ env.ARCH }}
+          cache-from: type=gha,scope=build-${{ env.ARCH }}
+          cache-to: type=gha,scope=build-${{ env.ARCH }},mode=max
 
       # Full AMD64-parity smoke test on the native runner
       # (scripts/docker-smoke-test.sh is the same script ci.yml's
@@ -222,10 +215,10 @@ jobs:
       # funding files, and — on this job — the guarantee that the
       # image architecture really is the matrix arch (an emulated or
       # mis-tagged build cannot pass for a native one).
-      - name: Native smoke test (${{ matrix.arch }})
+      - name: Native smoke test (${{ env.ARCH }})
         env:
-          IMAGE: canvix-smoke:${{ github.run_id }}-${{ matrix.arch }}
-          EXPECT_ARCH: ${{ matrix.arch }}
+          IMAGE: canvix-smoke:${{ github.run_id }}-${{ env.ARCH }}
+          EXPECT_ARCH: ${{ env.ARCH }}
         run: scripts/docker-smoke-test.sh
 
       - name: Push the verified image (no rebuild — cache hit)
@@ -233,11 +226,11 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          platforms: ${{ matrix.platform }}
+          platforms: ${{ env.PLATFORM }}
           push: true
           # immutable per-arch tag: <version>-arm64 / <version>-amd64
           # (+ the arch's stable alias on official non-prereleases)
-          tags: ghcr.io/${{ needs.resolve.outputs.owner }}/canvix:${{ needs.resolve.outputs.immutable_tags }}-${{ matrix.arch }}${{ needs.resolve.outputs.stable_alias != '' && format(',ghcr.io/{0}/canvix:{1}-{2}', needs.resolve.outputs.owner, needs.resolve.outputs.stable_alias, matrix.arch) || '' }}
+          tags: ghcr.io/${{ needs.resolve.outputs.owner }}/canvix:${{ needs.resolve.outputs.immutable_tags }}-${{ env.ARCH }}${{ needs.resolve.outputs.stable_alias != '' && format(',ghcr.io/{0}/canvix:{1}-{2}', needs.resolve.outputs.owner, needs.resolve.outputs.stable_alias, env.ARCH) || '' }}
           labels: |
             org.opencontainers.image.title=Canvix
             org.opencontainers.image.description=Canvix — collaborative design workspace (official image)
@@ -245,7 +238,7 @@ jobs:
             org.opencontainers.image.licenses=MIT
             org.opencontainers.image.version=${{ needs.resolve.outputs.immutable_tags }}
             org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=build-${{ matrix.arch }}
+          cache-from: type=gha,scope=build-${{ env.ARCH }}
           # provenance + SBOM attestations pushed with the image
           provenance: mode=max
           sbom: true
@@ -259,36 +252,140 @@ jobs:
       - name: Sign the pushed image digest
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
-          TAGS: ${{ needs.resolve.outputs.immutable_tags }}-${{ matrix.arch }}
+          TAGS: ${{ needs.resolve.outputs.immutable_tags }}-${{ env.ARCH }}
         run: |
           cosign sign --yes \
             "ghcr.io/${{ needs.resolve.outputs.owner }}/canvix@${DIGEST}"
 
       - name: Image size & digest (for the release report)
         run: |
-          echo "## ${{ matrix.arch }} image" >> "$GITHUB_STEP_SUMMARY"
+          echo "## ${{ env.ARCH }} image" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "- tag: \`${{ needs.resolve.outputs.immutable_tags }}-${{ matrix.arch }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- tag: \`${{ needs.resolve.outputs.immutable_tags }}-${{ env.ARCH }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- digest: \`${{ steps.push.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"
-          docker image inspect "ghcr.io/${{ needs.resolve.outputs.owner }}/canvix:${{ needs.resolve.outputs.immutable_tags }}-${{ matrix.arch }}" \
+          docker image inspect "ghcr.io/${{ needs.resolve.outputs.owner }}/canvix:${{ needs.resolve.outputs.immutable_tags }}-${{ env.ARCH }}" \
             --format '- size: {{.Size}} bytes (compressed on registry; run \`docker images\` after pull for local size)' >> "$GITHUB_STEP_SUMMARY" || true
 
-      # each matrix leg appends "arch=sha256:…" — the join job parses
-      # the matching line (a shared output NAME would be overwritten
-      # by whichever leg finishes last)
-      - name: Collect this leg's digest for the join job
-        id: collect
+  build-arm64:
+    name: build arm64 — smoke-test the exact artifact
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    needs: [resolve]
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    outputs:
+      # a matrix job's outputs are merged last-leg-wins — the join job
+      # would see only one arch's digest (exactly what happened on the
+      # first dispatch run). Two explicit jobs, two explicit outputs;
+      # the join fails loudly if either is missing.
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      ARCH: arm64
+      PLATFORM: linux/arm64
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # BUILD ONCE, TEST THAT EXACT ARTIFACT, PUSH IT WITHOUT
+      # REBUILDING. #100 built via compose, smoke-tested that, then
+      # let build-push-action rebuild for the push — the published
+      # image was never the tested one. Here buildx builds into the
+      # docker driver's cache (no push), the smoke test runs THAT
+      # image, and the push step's cache-from hits the same layers,
+      # so the digest that lands on GHCR is the digest that passed
+      # the smoke test.
+      - name: Build the image (no push — cache only)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ env.PLATFORM }}
+          push: false
+          load: true
+          tags: canvix-smoke:${{ github.run_id }}-${{ env.ARCH }}
+          cache-from: type=gha,scope=build-${{ env.ARCH }}
+          cache-to: type=gha,scope=build-${{ env.ARCH }},mode=max
+
+      # Full AMD64-parity smoke test on the native runner
+      # (scripts/docker-smoke-test.sh is the same script ci.yml's
+      # per-push docker job runs): postgres up, migrate-on-boot, the
+      # 366-template sync, health?v=2 JSON, register + session, full
+      # container restart + data persistence, landing page, both
+      # funding files, and — on this job — the guarantee that the
+      # image architecture really is the matrix arch (an emulated or
+      # mis-tagged build cannot pass for a native one).
+      - name: Native smoke test (${{ env.ARCH }})
+        env:
+          IMAGE: canvix-smoke:${{ github.run_id }}-${{ env.ARCH }}
+          EXPECT_ARCH: ${{ env.ARCH }}
+        run: scripts/docker-smoke-test.sh
+
+      - name: Push the verified image (no rebuild — cache hit)
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ env.PLATFORM }}
+          push: true
+          # immutable per-arch tag: <version>-arm64 / <version>-amd64
+          # (+ the arch's stable alias on official non-prereleases)
+          tags: ghcr.io/${{ needs.resolve.outputs.owner }}/canvix:${{ needs.resolve.outputs.immutable_tags }}-${{ env.ARCH }}${{ needs.resolve.outputs.stable_alias != '' && format(',ghcr.io/{0}/canvix:{1}-{2}', needs.resolve.outputs.owner, needs.resolve.outputs.stable_alias, env.ARCH) || '' }}
+          labels: |
+            org.opencontainers.image.title=Canvix
+            org.opencontainers.image.description=Canvix — collaborative design workspace (official image)
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.version=${{ needs.resolve.outputs.immutable_tags }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=build-${{ env.ARCH }}
+          # provenance + SBOM attestations pushed with the image
+          provenance: mode=max
+          sbom: true
+
+      # Keyless signing of the exact pushed digest (identity-based,
+      # Fulcio cert + Rekor log entry — verifiable with
+      # `cosign verify ghcr.io/mir-ashiq/canvix@sha256:...`).
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Sign the pushed image digest
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          TAGS: ${{ needs.resolve.outputs.immutable_tags }}-${{ env.ARCH }}
         run: |
-          echo "digests<<EOF_${{ matrix.arch }}" >> "$GITHUB_OUTPUT"
-          echo "${{ matrix.arch }}=${{ steps.push.outputs.digest }}" >> "$GITHUB_OUTPUT"
-          echo "EOF_${{ matrix.arch }}" >> "$GITHUB_OUTPUT"
+          cosign sign --yes \
+            "ghcr.io/${{ needs.resolve.outputs.owner }}/canvix@${DIGEST}"
+
+      - name: Image size & digest (for the release report)
+        run: |
+          echo "## ${{ env.ARCH }} image" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "- tag: \`${{ needs.resolve.outputs.immutable_tags }}-${{ env.ARCH }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- digest: \`${{ steps.push.outputs.digest }}\`" >> "$GITHUB_STEP_SUMMARY"
+          docker image inspect "ghcr.io/${{ needs.resolve.outputs.owner }}/canvix:${{ needs.resolve.outputs.immutable_tags }}-${{ env.ARCH }}" \
+            --format '- size: {{.Size}} bytes (compressed on registry; run \`docker images\` after pull for local size)' >> "$GITHUB_STEP_SUMMARY" || true
 
   join-manifest:
     name: join the unified multi-arch manifest
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [resolve, build]
-    if: needs.build.result == 'success'
+    needs: [resolve, build-amd64, build-arm64]
+    # runs only when BOTH per-arch jobs succeeded — a unified manifest
+    # is never created while either architecture failed its native
+    # smoke test
+    if: needs.build-amd64.result == 'success' && needs.build-arm64.result == 'success'
     permissions:
       contents: read
       packages: write
@@ -313,7 +410,8 @@ jobs:
       # their requested tag, never the stable alias).
       - name: Create and push the manifest list
         env:
-          DIGESTS: ${{ needs.build.outputs.digests }}
+          AMD64_DIGEST: ${{ needs.build-amd64.outputs.digest }}
+          ARM64_DIGEST: ${{ needs.build-arm64.outputs.digest }}
         run: |
           IMAGE="ghcr.io/${{ needs.resolve.outputs.owner }}/canvix"
           VERSION="${{ needs.resolve.outputs.immutable_tags }}"
@@ -321,10 +419,8 @@ jobs:
 
           set -euo pipefail
 
-          # parse the per-arch digest lines the build legs collected
-          # ("amd64=sha256:…" / "arm64=sha256:…" — one line each)
-          AMD64_DIGEST=$(printf '%s\n' "$DIGESTS" | sed -n 's/^amd64=//p')
-          ARM64_DIGEST=$(printf '%s\n' "$DIGESTS" | sed -n 's/^arm64=//p')
+          # per-arch digests from the two build jobs (explicit outputs —
+          # a matrix job would merge them last-leg-wins, run 1's lesson)
           [ -n "$AMD64_DIGEST" ] || { echo "::error::amd64 digest missing from the build outputs"; exit 1; }
           [ -n "$ARM64_DIGEST" ] || { echo "::error::arm64 digest missing from the build outputs"; exit 1; }
 

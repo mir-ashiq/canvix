@@ -395,13 +395,16 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
-      # 1. per-arch version tags + arch aliases — imagetools create
-      #    from the verified digests: a registry-side tag operation
-      #    on the exact bytes, no rebuild, no cache.
-      - name: Tag the verified per-arch indexes
+      # 1. GUARDS — nothing user-visible may be written before these:
+      #    E. official version tags are immutable: refuse to overwrite
+      #       any that already exists (unified or per-arch). Test tags
+      #       (manual mode) are exempt — they are the overwritable
+      #       verification namespace by design.
+      #    F. the latest* aliases only move FORWARD: compare this
+      #       release against the version latest currently serves.
+      - name: Check tag availability & latest-alias monotonicity
         env:
-          AMD64_INDEX: ${{ needs.build-amd64.outputs.digest }}
-          ARM64_INDEX: ${{ needs.build-arm64.outputs.digest }}
+          GHCR_OWNER: ${{ needs.resolve.outputs.owner }}
         run: |
           set -euo pipefail
           # shellcheck source=scripts/release-tags.sh
@@ -410,95 +413,125 @@ jobs:
           MODE="${{ needs.resolve.outputs.mode }}"
           VERSION="${{ needs.resolve.outputs.version }}"
           ALIASES="${{ needs.resolve.outputs.aliases }}"
-          export REPO MODE VERSION ALIASES
 
-          # the per-arch release tags are the pushed INDEXES (image
-          # manifest + SBOM/provenance attestations), copied
-          # registry-side from the staging digests; the executable
-          # image inside each index is the exact platform manifest
-          # the native smoke test ran
-          for arch in amd64 arm64; do
-            digest_var="$(printf '%s' "$arch" | tr '[:lower:]' '[:upper:]')_INDEX"
-            digest="${!digest_var}"
-            promote_tag_set "$MODE" "$VERSION" "$ALIASES" "$arch" | while read -r tag; do
-              echo "tagging $REPO:$tag ← $digest"
-              docker buildx imagetools create --tag "$REPO:$tag" "$REPO@$digest"
+          tag_exists() {
+            docker buildx imagetools inspect "$REPO:$1" >/dev/null 2>&1
+          }
+
+          if [ "$MODE" = "release" ]; then
+            # immutability of official version tags (aliases excluded —
+            # moving them is the point of a stable release)
+            existing=""
+            for t in $(official_tags_for release "$VERSION" "$ALIASES" | tr ' ' '\n' | grep -v '^latest'); do
+              if tag_exists "$t"; then
+                echo "::error::official tag $REPO:$t already exists"
+                existing="$existing $t"
+              fi
             done
-          done
+            assert_tags_absent $existing
 
-      # 2. the unified multi-arch manifest from the same verified
-      #    digests, then STRUCTURED verification (python over the
-      #    inspect JSON — no grep-on-formatted-string fragility):
-      #    exactly one linux/amd64 and one linux/arm64 image entry,
-      #    each mapping to the exact verified digest, plus an
-      #    attestation manifest per arch (review finding 6).
-      - name: Join & verify the unified multi-arch manifest
+            # monotonicity: only when this run would move the aliases
+            if [ "$ALIASES" = "latest" ] && tag_exists latest; then
+              # what version does latest currently serve? The build
+              # stamps org.opencontainers.image.version on every image
+              # config — read it straight from the registry (manifest
+              # → config digest → config blob labels), anonymously.
+              TOK=$(curl -fsS "https://ghcr.io/token?scope=repository:$GHCR_OWNER/canvix:pull" \
+                | sed -E 's/.*"token":"([^"]+)".*/\1/')
+              CURRENT_VERSION=$(curl -fsS \
+                -H "Authorization: Bearer $TOK" \
+                -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+                "https://ghcr.io/v2/$GHCR_OWNER/canvix/manifests/latest" \
+                | python3 -c "
+          import json,sys
+          idx=json.load(sys.stdin)
+          for m in idx.get('manifests',[]):
+              p=m.get('platform') or {}
+              if p.get('os')=='linux' and p.get('architecture')=='amd64':
+                  print(m['digest']); break
+          " \
+                | { read -r AMD; [ -n "$AMD" ] || { echo "::error::latest serves no linux/amd64 member"; exit 1; }
+                    curl -fsS -H "Authorization: Bearer $TOK" \
+                      -H "Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+                      "https://ghcr.io/v2/$GHCR_OWNER/canvix/manifests/$AMD"; } \
+                | python3 -c "
+          import json,sys
+          m=json.load(sys.stdin)
+          print(m['config']['digest'])
+          " \
+                | { read -r CFG; curl -fsS -H "Authorization: Bearer $TOK" \
+                     "https://ghcr.io/v2/$GHCR_OWNER/canvix/blobs/$CFG"; } \
+                | python3 -c "
+          import json,sys
+          cfg=json.load(sys.stdin)
+          v=(cfg.get('config',{}).get('Labels') or {}).get('org.opencontainers.image.version')
+          if not v:
+              print('::error::the latest tag exists but its image carries no org.opencontainers.image.version label — it was not set by this workflow; refusing to touch the aliases. Fix the stray tag manually (package settings) and re-run.', file=sys.stderr)
+              sys.exit(1)
+          print(v)
+          ")
+              echo "latest currently serves: $CURRENT_VERSION; this release: $VERSION"
+              version_ge "$VERSION" "$CURRENT_VERSION"
+            fi
+          else
+            echo "manual test build — version-tag immutability and alias monotonicity do not apply (test/dev namespace)"
+          fi
+
+      # 2. the unified CANDIDATE index, under an internal staging tag.
+      #    Nothing official yet: this tag is routinely overwritten
+      #    between runs. Everything that must be true of the final
+      #    release index is verified against THIS artifact first.
+      - name: Join the unified candidate under a staging tag
+        id: candidate
         env:
           AMD64_INDEX: ${{ needs.build-amd64.outputs.digest }}
           ARM64_INDEX: ${{ needs.build-arm64.outputs.digest }}
-          AMD64_PLATFORM: ${{ needs.build-amd64.outputs.platform_digest }}
-          ARM64_PLATFORM: ${{ needs.build-arm64.outputs.platform_digest }}
         run: |
           set -euo pipefail
-          # shellcheck source=scripts/release-tags.sh
-          . "$(pwd)/scripts/release-tags.sh"
           REPO="ghcr.io/${{ needs.resolve.outputs.owner }}/canvix"
-          MODE="${{ needs.resolve.outputs.mode }}"
           VERSION="${{ needs.resolve.outputs.version }}"
-          ALIASES="${{ needs.resolve.outputs.aliases }}"
 
           # join the INDEXES: imagetools create flattens each source
-          # index into its members, so the unified tag carries both
+          # index into its members, so the candidate carries both
           # image manifests AND both attestation manifests (joining
           # the bare platform manifests instead would silently drop
           # the attestations — run 8's failure)
-          for t in $(unified_tag_set "$MODE" "$VERSION" "$ALIASES"); do
-            docker buildx imagetools create \
-              --tag "$REPO:$t" \
-              "$REPO@$AMD64_INDEX" \
-              "$REPO@$ARM64_INDEX"
-            echo "joined: $t (amd64 $AMD64_INDEX + arm64 $ARM64_INDEX)"
-          done
+          docker buildx imagetools create \
+            --tag "$REPO:$VERSION-staging-unified" \
+            "$REPO@$AMD64_INDEX" \
+            "$REPO@$ARM64_INDEX"
 
-          # structured verification of the primary version tag
-          docker buildx imagetools inspect "$REPO:$VERSION" --format '{{json .Manifest.Manifests}}' > /tmp/manifests.json
-          AMD64_DIGEST="$AMD64_PLATFORM" ARM64_DIGEST="$ARM64_PLATFORM" python3 - <<'PY'
-          import json, os, sys
-          with open('/tmp/manifests.json') as f:
-              entries = json.loads(f.read().strip())
-          amd64, arm64 = os.environ['AMD64_DIGEST'], os.environ['ARM64_DIGEST']
-          images, attestations = {}, set()
-          for m in entries:
-              ann = m.get('annotations') or {}
-              if ann.get('vnd.docker.reference.type') == 'attestation-manifest':
-                  attestations.add(ann.get('vnd.docker.reference.digest'))
-                  continue
-              p = m.get('platform') or {}
-              images[(p.get('os'), p.get('architecture'))] = m['digest']
-          problems = []
-          if images.get(('linux', 'amd64')) != amd64:
-              problems.append(f"linux/amd64 → {images.get(('linux','amd64'))}, expected {amd64}")
-          if images.get(('linux', 'arm64')) != arm64:
-              problems.append(f"linux/arm64 → {images.get(('linux','arm64'))}, expected {arm64}")
-          if len(images) != 2:
-              problems.append(f"expected exactly 2 image platforms, found {sorted(map(str, images))}")
-          for d in (amd64, arm64):
-              if d not in attestations:
-                  problems.append(f"no attestation manifest references {d}")
-          if problems:
-              for p in problems:
-                  print(f"::error::{p}")
-              sys.exit(1)
-          print(f"verified: linux/amd64 → {amd64}")
-          print(f"verified: linux/arm64 → {arm64}")
-          print("verified: SBOM/provenance attestations present for both architectures")
-          PY
+          CANDIDATE=$(docker buildx imagetools inspect "$REPO:$VERSION-staging-unified" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          echo "candidate unified index: $REPO@$CANDIDATE (tag $VERSION-staging-unified)"
+          echo "unified_digest=$CANDIDATE" >> "$GITHUB_OUTPUT"
 
-      # 3. sign every promoted digest — the per-arch images AND the
-      #    unified index (review finding 5) — then verify each
-      #    signature against THIS workflow run's OIDC identity, so a
-      #    signature from anything else does not pass.
-      - name: Sign & verify the promoted artifacts
+      # 3. STRUCTURED verification of the candidate (python over the
+      #    inspect JSON — no grep-on-formatted-string fragility):
+      #    exactly one linux/amd64 and one linux/arm64 image entry —
+      #    duplicates are rejected, not deduplicated — each mapping
+      #    to the exact smoke-tested platform digest, plus one
+      #    attestation manifest per arch.
+      - name: Verify the candidate manifest (structured)
+        env:
+          AMD64_PLATFORM: ${{ needs.build-amd64.outputs.platform_digest }}
+          ARM64_PLATFORM: ${{ needs.build-arm64.outputs.platform_digest }}
+        run: |
+          set -euo pipefail
+          REPO="ghcr.io/${{ needs.resolve.outputs.owner }}/canvix"
+          VERSION="${{ needs.resolve.outputs.version }}"
+          # the shared assertion script — the release suite runs the
+          # exact same code against fixture JSON
+          docker buildx imagetools inspect "$REPO:$VERSION-staging-unified" --format '{{json .Manifest.Manifests}}' \
+            | AMD64_DIGEST="$AMD64_PLATFORM" ARM64_DIGEST="$ARM64_PLATFORM" python3 scripts/verify-unified-manifest.py
+
+      # 4. SIGN every artifact the release will serve — the per-arch
+      #    platform manifests, the per-arch build indexes (which carry
+      #    the attestations), and the CANDIDATE unified index — and
+      #    verify each signature against THIS workflow run's OIDC
+      #    identity. The official unified tag is created (step 6) from
+      #    the same two source indexes and asserted byte-identical to
+      #    the candidate, so this signature covers it exactly.
+      - name: Sign & verify the candidate artifacts
         env:
           AMD64_PLATFORM: ${{ needs.build-amd64.outputs.platform_digest }}
           ARM64_PLATFORM: ${{ needs.build-arm64.outputs.platform_digest }}
@@ -507,14 +540,8 @@ jobs:
         run: |
           set -euo pipefail
           REPO="ghcr.io/${{ needs.resolve.outputs.owner }}/canvix"
-          VERSION="${{ needs.resolve.outputs.version }}"
+          UNIFIED="${{ steps.candidate.outputs.unified_digest }}"
 
-          UNIFIED=$(docker buildx imagetools inspect "$REPO:$VERSION" --format '{{json .Manifest.Digest}}' | tr -d '"')
-          echo "unified index digest: $UNIFIED"
-
-          # per-arch platform manifests (what docker pull executes),
-          # the per-arch build indexes (which carry the SBOM/provenance
-          # attestations), and the unified multi-arch index
           for d in "$AMD64_PLATFORM" "$ARM64_PLATFORM" "$AMD64_INDEX" "$ARM64_INDEX" "$UNIFIED"; do
             cosign sign --yes "$REPO@$d"
           done
@@ -529,55 +556,97 @@ jobs:
               || { echo "::error::signature verification failed for $REPO@$d (identity $IDENTITY)"; exit 1; }
             echo "signature verified: $REPO@$d"
           done
-          echo "all promoted artifacts signed by this workflow's identity and verified"
+          echo "all candidate artifacts signed by this workflow's identity and verified"
 
-      # 4. the end-user path, end to end (review finding 7): an
-      #    anonymous pull of the PROMOTED unified tag, tag→digest
-      #    integrity, and the FULL smoke suite through
-      #    docker-compose.prebuilt.yml — the exact file a self-hoster
-      #    uses. Runs on amd64; the arm64 member of the manifest was
-      #    already natively verified in build-arm64.
-      - name: Anonymous pull & prebuilt-compose install-path verification
+      # 5. the end-user path against the CANDIDATE (review round 2:
+      #    the install test must pass BEFORE any official tag exists):
+      #    an anonymous pull of the candidate, tag→digest integrity,
+      #    and the FULL smoke suite through docker-compose.prebuilt.yml
+      #    — the exact file a self-hoster downloads. Runs on amd64;
+      #    the arm64 member was already natively verified in
+      #    build-arm64.
+      - name: Anonymous pull & prebuilt-compose install-path verification (candidate)
         env:
-          CANVIX_IMAGE: ghcr.io/${{ needs.resolve.outputs.owner }}/canvix:${{ needs.resolve.outputs.version }}
+          CANVIX_IMAGE: ghcr.io/${{ needs.resolve.outputs.owner }}/canvix:${{ needs.resolve.outputs.version }}-staging-unified
         run: |
           set -euo pipefail
           REPO="ghcr.io/${{ needs.resolve.outputs.owner }}/canvix"
           VERSION="${{ needs.resolve.outputs.version }}"
+          CANDIDATE="${{ steps.candidate.outputs.unified_digest }}"
           AMD64_DIGEST="${{ needs.build-amd64.outputs.platform_digest }}"
 
-          # anonymous manifest fetch of the promoted tag
+          # anonymous manifest fetch of the candidate tag
           TOK=$(curl -fsS "https://ghcr.io/token?scope=repository:${{ needs.resolve.outputs.owner }}/canvix:pull" \
             | sed -E 's/.*"token":"([^"]+)".*/\1/')
           code=$(curl -s -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer $TOK" \
             -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
-            "https://ghcr.io/v2/${{ needs.resolve.outputs.owner }}/canvix/manifests/$VERSION")
-          [ "$code" = "200" ] || { echo "::error::promoted tag not anonymously pullable (HTTP $code)"; exit 1; }
-          echo "anonymous manifest fetch of $REPO:$VERSION: HTTP 200"
+            "https://ghcr.io/v2/${{ needs.resolve.outputs.owner }}/canvix/manifests/$VERSION-staging-unified")
+          [ "$code" = "200" ] || { echo "::error::candidate tag not anonymously pullable (HTTP $code)"; exit 1; }
+          echo "anonymous manifest fetch of $REPO:$VERSION-staging-unified: HTTP 200"
 
           # complete anonymous pull (credentials dropped first)
           docker logout ghcr.io 2>/dev/null || true
-          docker pull "$REPO:$VERSION"
+          docker pull "$REPO:$VERSION-staging-unified"
 
-          # tag→digest integrity: the amd64 member the tag just
-          # served locally must be the exact verified digest
-          SERVED=$(docker buildx imagetools inspect "$REPO:$VERSION" --format '{{json .Manifest.Manifests}}' \
-            | AMD64=1 python3 -c "
-          import json,sys,os
-          entries=json.loads(sys.stdin.read())
-          for m in entries:
-              p=m.get('platform') or {}
-              if p.get('os')=='linux' and p.get('architecture')=='amd64':
-                  print(m['digest']); break
-          ")
-          [ "$SERVED" = "$AMD64_DIGEST" ] \
-            || { echo "::error::$REPO:$VERSION serves amd64 $SERVED, expected the verified $AMD64_DIGEST"; exit 1; }
-          echo "tag→digest integrity: $VERSION serves the verified amd64 $AMD64_DIGEST"
+          # tag→digest integrity: what the candidate tag serves must
+          # be the joined, structurally-verified index
+          SERVED=$(docker buildx imagetools inspect "$REPO:$VERSION-staging-unified" --format '{{json .Manifest.Digest}}' | tr -d '"')
+          [ "$SERVED" = "$CANDIDATE" ] \
+            || { echo "::error::candidate tag serves $SERVED, expected $CANDIDATE"; exit 1; }
+          echo "candidate integrity: $VERSION-staging-unified → $CANDIDATE"
 
           # the prebuilt compose install path: the committed file +
-          # the promoted tag + the full smoke suite
-          CANVIX_IMAGE="$REPO:$VERSION" scripts/docker-smoke-test.sh --prebuilt
+          # the candidate image + the full smoke suite
+          CANVIX_IMAGE="$REPO:$VERSION-staging-unified" scripts/docker-smoke-test.sh --prebuilt
+
+      # 6. PUBLISH — the first and only step that writes anything a
+      #    user can pull. Every guard and every verification above has
+      #    passed by the time this runs. Order: per-arch version tags,
+      #    the unified version tag (asserted byte-identical to the
+      #    signed candidate), then the stable aliases LAST.
+      - name: Publish official tags & stable aliases
+        env:
+          AMD64_INDEX: ${{ needs.build-amd64.outputs.digest }}
+          ARM64_INDEX: ${{ needs.build-arm64.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=scripts/release-tags.sh
+          . "$(pwd)/scripts/release-tags.sh"
+          REPO="ghcr.io/${{ needs.resolve.outputs.owner }}/canvix"
+          MODE="${{ needs.resolve.outputs.mode }}"
+          VERSION="${{ needs.resolve.outputs.version }}"
+          ALIASES="${{ needs.resolve.outputs.aliases }}"
+          CANDIDATE="${{ steps.candidate.outputs.unified_digest }}"
+
+          # per-arch version tags (+ arch aliases on stable releases)
+          # — the pushed INDEXES (image + attestations), copied
+          # registry-side from the staging digests; the executable
+          # image inside each index is the exact platform manifest
+          # the native smoke test ran
+          for arch in amd64 arm64; do
+            digest_var="$(printf '%s' "$arch" | tr '[:lower:]' '[:upper:]')_INDEX"
+            digest="${!digest_var}"
+            promote_tag_set "$MODE" "$VERSION" "$ALIASES" "$arch" | while read -r tag; do
+              echo "publishing $REPO:$tag ← $digest"
+              docker buildx imagetools create --tag "$REPO:$tag" "$REPO@$digest"
+            done
+          done
+
+          # the unified version tag (+ latest on stable releases) —
+          # created from the SAME two indexes as the candidate, then
+          # asserted byte-identical to the signed+verified candidate:
+          # the signature proven above covers exactly these bytes
+          for t in $(unified_tag_set "$MODE" "$VERSION" "$ALIASES"); do
+            docker buildx imagetools create \
+              --tag "$REPO:$t" \
+              "$REPO@$AMD64_INDEX" \
+              "$REPO@$ARM64_INDEX"
+            PUBLISHED=$(docker buildx imagetools inspect "$REPO:$t" --format '{{json .Manifest.Digest}}' | tr -d '"')
+            [ "$PUBLISHED" = "$CANDIDATE" ] \
+              || { echo "::error::published unified tag $t is $PUBLISHED, not the verified candidate $CANDIDATE — the aliases were NOT moved"; exit 1; }
+            echo "published: $REPO:$t → $PUBLISHED (byte-identical to the verified candidate)"
+          done
 
       - name: Promote summary
         run: |

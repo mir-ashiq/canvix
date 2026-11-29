@@ -25,6 +25,17 @@
 #   D. VERSION TAGS — official releases keep their leading `v`
 #      (v0.34.3, v0.34.3-arm64: the documented convention in
 #      docs/DOCKER.md and the tag table in the README).
+#   E. TAG OVERWRITE PROTECTION — an official version tag, once
+#      published, is immutable. release_tags_exist()/assert_tags_absent
+#      refuse to re-publish any existing official tag (unified or
+#      per-arch) before the promote stage writes anything.
+#   F. ALIAS MONOTONICITY — the latest* aliases only ever move
+#      FORWARD. version_ge refuses to repoint them at an older
+#      release than the one they currently serve.
+#   G. NAMESPACE COLLISIONS — release tag names are constructed so a
+#      prerelease can never collide with (or mask) an arch-specific
+#      tag or a staging tag: the arch/staging suffixes are reserved
+#      against prerelease slugs (assert_release_slug_safe).
 #
 # Public API (all functions print one KEY=VALUE per line for
 # GITHUB_OUTPUT / test assertions):
@@ -77,6 +88,13 @@ resolve_release_tags() {
   if [ ${#clean} -gt 64 ]; then
     _fail "tag too long (${#clean} > 64 chars)"; return 1
   fi
+  # G. a prerelease slug must not collide with (or mask) an
+  # arch-specific or staging tag: v0.35.0-rc.1-amd64 looks exactly
+  # like a hypothetical release v0.35.0-rc.1's arch tag. The slug
+  # after the semver core may not end in an arch or staging suffix.
+  if ! assert_release_slug_safe "$clean"; then
+    return 1
+  fi
 
   # version tags keep the `v` (defect D: docs advertise v0.34.3-arm64)
   echo "mode=release"
@@ -100,7 +118,11 @@ resolve_manual_tags() {
   clean=$(_sanitize "$raw")
 
   if [ -z "$clean" ]; then
-    clean="test" # the documented default
+    # empty input (or whitespace) → the documented default manual tag.
+    # NOTE: this is 'test-manual', NOT bare 'test' — the namespace
+    # grammar requires a suffix after test-/dev-, and the old 'test'
+    # fallback violated the module's own rule.
+    clean="test-manual"
   fi
 
   if [ ${#clean} -gt 64 ]; then
@@ -123,10 +145,110 @@ resolve_manual_tags() {
     test-latest|dev-latest|test-latest-*|dev-latest-*)
       _fail "manual tag '$clean' too close to the stable alias name"; return 1 ;;
   esac
+  # ...and so is colliding with the pipeline's own internal tag
+  # suffixes: a manual 'test-foo-staging-unified' would overwrite the
+  # staging-unified candidate of manual version 'test-foo' (guard G)
+  if ! assert_release_slug_safe "$clean"; then
+    return 1
+  fi
 
   echo "mode=manual"
   echo "version=$clean"
   echo "aliases="
+  return 0
+}
+
+# ── G. prerelease/arch/staging collision guard ───────────────────
+# The suffixes the pipeline itself appends to version tags. A
+# release (or manual) tag whose slug ends in one of these would
+# produce arch/staging tags indistinguishable from another
+# version's, so such slugs are rejected at resolve time.
+RELEASE_RESERVED_SUFFIXES="amd64 arm64 staging"
+
+assert_release_slug_safe() {
+  # $1 = the full version tag (release vSemVer or manual test-/dev-
+  # name). Strips the vX.Y.Z core if present; whatever remains (the
+  # slug, including the whole name for manual tags) may not END in a
+  # reserved word, and may not end in the compound 'staging-unified'
+  # — those are the shapes the pipeline itself appends:
+  # <version>-amd64, <version>-staging-amd64,
+  # <version>-staging-unified. 'v0.35.0-rc.1-amd64' would collide
+  # with release v0.35.0-rc.1's arch tag; 'test-foo-staging-unified'
+  # would collide with manual version test-foo's candidate tag. A
+  # reserved word in the MIDDLE (test-arm64-check, rc.1-amd64-fix)
+  # collides with nothing and is allowed.
+  local clean="$1"
+  local slug
+  slug=$(printf '%s' "$clean" | sed -E 's/^v[0-9]+\.[0-9]+\.[0-9]+//')
+  [ -z "$slug" ] && return 0 # stable release — no slug, no collision
+  slug=$(printf '%s' "$slug" | sed -E 's/^[-.]//')
+
+  case "$slug" in
+    *-staging-unified|*.staging-unified)
+      _fail "tag '$clean' ends in the reserved compound 'staging-unified' (another version's unified candidate tag)"
+      return 1 ;;
+  esac
+  local last
+  last=$(printf '%s' "$slug" | sed -E 's/.*[.-]//')
+  for reserved in $RELEASE_RESERVED_SUFFIXES; do
+    if [ "$last" = "$reserved" ]; then
+      _fail "tag '$clean' ends in the reserved suffix '$reserved' — its arch/staging tags would be indistinguishable from another version's (rename it, e.g. append -fix)"
+      return 1
+    fi
+  done
+  return 0
+}
+
+# ── E. tag-exists guard ──────────────────────────────────────────
+# official_tags_for <mode> <version> <aliases>
+#   → the complete set of OFFICIAL tags a promote would write,
+#     EXCLUDING the internal staging tags (those are expected to
+#     exist and be overwritten between runs).
+official_tags_for() {
+  local mode="$1" version="$2" aliases="$3"
+  local tags=""
+  tags="$version"
+  tags="$tags ${version}-amd64 ${version}-arm64"
+  if [ "$mode" = "release" ] && [ "$aliases" = "latest" ]; then
+    tags="$tags latest latest-amd64 latest-arm64"
+  fi
+  printf '%s' "$tags"
+}
+
+# assert_tags_absent <tag>… — fails with REASON if ANY argument is
+# non-empty; the caller (workflow) feeds it the tags that ALREADY
+# EXIST in the registry, queried via `docker buildx imagetools
+# inspect`. Kept as pure logic so the regression suite can drive it
+# without a registry: pass the simulated existing tags as arguments.
+assert_tags_absent() {
+  local existing
+  for existing in "$@"; do
+    [ -z "$existing" ] && continue
+    _fail "official tag '$existing' already exists in the registry — refusing to overwrite it (official version tags are immutable; bump the version or delete the tag manually if it is truly wrong)"
+    return 1
+  done
+  return 0
+}
+
+# ── F. latest-alias monotonicity ─────────────────────────────────
+# version_ge <candidate> <current> — succeeds if candidate >=
+# current in vSemVer order (core only: prereleases never move the
+# aliases anyway, so the comparison is stable-vs-stable). Exits 1
+# with REASON when current is NEWER — the case that must be refused.
+version_ge() {
+  local candidate="$1" current="$2"
+  local cp ap mi ca aa mj
+  cp=$(printf '%s' "$candidate" | sed -E 's/^v([0-9]+)\..*/\1/')
+  ap=$(printf '%s' "$candidate" | sed -E 's/^v[0-9]+\.([0-9]+)\..*/\1/')
+  mi=$(printf '%s' "$candidate" | sed -E 's/^v[0-9]+\.[0-9]+\.([0-9]+).*/\1/')
+  ca=$(printf '%s' "$current" | sed -E 's/^v([0-9]+)\..*/\1/')
+  aa=$(printf '%s' "$current" | sed -E 's/^v[0-9]+\.([0-9]+)\..*/\1/')
+  mj=$(printf '%s' "$current" | sed -E 's/^v[0-9]+\.[0-9]+\.([0-9]+).*/\1/')
+
+  if [ "$cp" -lt "$ca" ] || { [ "$cp" -eq "$ca" ] && [ "$ap" -lt "$aa" ]; } || { [ "$cp" -eq "$ca" ] && [ "$ap" -eq "$aa" ] && [ "$mi" -lt "$mj" ]; }; then
+    _fail "refusing to move the latest aliases backwards: candidate $candidate is older than the currently served $current"
+    return 1
+  fi
   return 0
 }
 

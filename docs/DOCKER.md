@@ -147,9 +147,14 @@ registry and runs the full stack test (postgres, migrate-on-boot,
 the 366-template sync, health JSON, register + session, restart
 persistence, funding files; `scripts/docker-smoke-test.sh`) on an
 amd64 runner AND a real arm64 runner (`ubuntu-24.04-arm`) — and
-only after both digests pass are the release tags, the stable
-aliases and the unified multi-arch manifest created, pointing at
-those exact verified digests. The plain tags serve the unified
+only after both digests pass is the unified index assembled — under
+an internal staging tag first, where its manifest structure is
+asserted, every artifact is signed and signature-verified, and the
+full install path is exercised — and only then are the release
+tags, the stable aliases and the official manifest published
+(pointing at those exact verified digests; official version tags are
+immutable once published, and the `latest*` aliases only ever move
+forward). The plain tags serve the unified
 manifest, so the same line works on x64 and arm64 hosts — Docker
 picks your architecture automatically:
 

@@ -26,7 +26,7 @@ describe('release-image pipeline (scripts/release-tags.sh + workflow invariants)
     expect(Number(m![2]), `failing fixtures:\n${out}`).toBe(0)
     // the suite must actually assert something (a gutted harness
     // that asserts nothing would otherwise "pass")
-    expect(Number(m![1])).toBeGreaterThanOrEqual(30)
+    expect(Number(m![1])).toBeGreaterThanOrEqual(60)
   })
 
   it('protects version tags from manual dispatch by construction (the documented tags a release owns)', () => {

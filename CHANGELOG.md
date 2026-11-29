@@ -55,6 +55,20 @@ and release gating that cannot publish an unverified image.
   registry round-trip; and the end-user install path itself
   exercised in-pipeline — an anonymous pull of the promoted tag plus
   the full smoke suite through `docker-compose.prebuilt.yml`.
+- **Round-2 release-safety hardening.** The unified index is joined
+  under an internal staging tag and fully verified — structured
+  manifest assertions (including duplicate-platform rejection),
+  cosign signatures on every layer, an anonymous pull and the
+  prebuilt-compose install test — BEFORE any official tag or alias
+  is written; the published unified tag is asserted byte-identical
+  to the signed candidate. Official version tags are immutable
+  (re-promotion refuses to overwrite them), the `latest*` aliases
+  only move forward (a release older than what `latest` serves is
+  refused), prerelease/manual names colliding with arch or staging
+  tag shapes are rejected at resolve time, the empty manual-tag
+  fallback is the namespace-legal `test-manual`, and the
+  mid-promote failure guarantee (signing/verify/install failure ⇒
+  aliases untouched) is asserted by the regression suite.
 - **Regression tests for the promotion logic.**
   `scripts/test-release-pipeline.sh` (32 fixtures: version-tag
   protection, namespace enforcement, alias rules, prerelease

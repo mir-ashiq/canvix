@@ -150,6 +150,30 @@ export const PLAN_SCHEMA = Schema.object({
   },
 })
 
+/** Visual-critique schema — mirrors the advisory CritiqueResult
+ *  contract (src/lib/design-agent/model.ts parseCritiqueResponse
+ *  re-validates deterministically; issues are ADVISORY and can
+ *  never override the compile checks). */
+export const CRITIQUE_SCHEMA = Schema.object({
+  description:
+    'An aesthetic review of a rendered design. Only defects you can actually SEE in the image — no invented content.',
+  properties: {
+    summary: Schema.string({ description: 'One paragraph verdict.' }),
+    issues: Schema.array({
+      items: Schema.object({
+        properties: {
+          severity: Schema.enumString({
+            description: 'P1 = client-rejecting defect; P2 = subprofessional; P3 = polish.',
+            enum: ['P1', 'P2', 'P3'],
+          }),
+          issue: Schema.string({ description: 'The concrete visible defect, <= 300 chars.' }),
+          fix: Schema.string({ description: 'An actionable fix, <= 300 chars.' }),
+        },
+      }),
+    }),
+  },
+})
+
 export const REWRITE_PROMPT = (input: string) =>
   `Rewrite this design copy to be more striking while keeping its meaning and language. Reply with JSON only.\n\nText:\n${input}`
 

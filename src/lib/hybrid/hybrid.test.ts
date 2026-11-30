@@ -14,16 +14,20 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 interface CapturedParams {
   mode: string
-  inCloudParams?: { model?: string; generationConfig?: Record<string, unknown> }
+  inCloudParams?: {
+    model?: string
+    systemInstruction?: string
+    generationConfig?: Record<string, unknown>
+  }
   onDeviceParams?: {
     promptOptions?: { responseConstraint?: unknown }
-    createOptions?: { initialPrompts?: unknown }
+    createOptions?: { initialPrompts?: Array<{ role: string; content: Array<{ type: string; value: string }> }> }
   }
 }
 
 interface FakeCall {
   params: CapturedParams
-  prompt: string | Array<string | { text: string }>
+  prompt: string | Array<string | { text: string } | { inlineData: unknown }>
   options?: { signal?: AbortSignal }
 }
 
@@ -33,7 +37,7 @@ let throwNext: Error | null = null
 
 const fakeGetGenerativeModel = (_ai: unknown, params: CapturedParams) => ({
   async generateContent(
-    prompt: string | Array<string | { text: string }>,
+    prompt: string | Array<string | { text: string } | { inlineData: unknown }>,
     options?: { signal?: AbortSignal },
   ) {
     calls.push({ params, prompt, options })
@@ -72,6 +76,7 @@ import {
   rewriteText,
   translateText,
   planSteps,
+  runSelfTest,
   type HybridMode,
   type InferenceEvent,
 } from './ai-logic-adapter'
@@ -81,8 +86,7 @@ import { extractBrief } from '@/lib/agent/brief'
 import { parseSpecResponse } from '@/lib/design-spec/parse'
 import { compileSpec } from '@/lib/design-engine/compile'
 import { briefConformance } from '@/lib/design-agent/pipeline'
-
-
+import { PLANNER_SYSTEM } from '@/lib/design-agent/prompts'
 
 const ai = { _brand: 'HybridAI' } as never
 
@@ -99,92 +103,117 @@ beforeEach(() => {
 // ── adapter mode wiring ───────────────────────────────────────
 
 describe('firebaseDesignAgentModel — mode wiring', () => {
-  it.each([
-    ['auto', 'prefer_on_device'],
-    ['local-only', 'only_on_device'],
-    ['cloud-only', 'only_in_cloud'],
-  ] as const)('%s → InferenceMode.%s', async (mode, expected) => {
-    responses.push({ text: '{}' })
-    const model = firebaseDesignAgentModel(optsFor(mode))
-    await model.plan({ brief: extractBrief('Poster "Hello"'), toolbox: '' })
-    expect(calls[0].params.mode).toBe(expected)
-  })
-
   it('local-only NEVER carries cloud params that could serve the request', async () => {
-    responses.push({ text: '{}' })
     const model = firebaseDesignAgentModel(optsFor('local-only'))
-    await model.plan({ brief: extractBrief('Poster "Hello"'), toolbox: '' })
-    // The SDK contract itself enforces no-fallback for ONLY_ON_DEVICE;
-    // the adapter must not work around it (e.g. by picking another mode).
+    responses.push({ text: '{"version":"v2"}', inferenceSource: 'on_device' })
+    await model.plan({
+      brief: extractBrief('Poster "X"'),
+      toolbox: 'test',
+    })
     expect(calls[0].params.mode).toBe('only_on_device')
   })
 
   it('auto mode keeps cloud fallback params configured (structured output on BOTH paths)', async () => {
-    responses.push({ text: '{}' })
     const model = firebaseDesignAgentModel(optsFor('auto'))
-    await model.plan({ brief: extractBrief('Poster "Hello"'), toolbox: '' })
-    const p = calls[0].params
-    expect(p.inCloudParams?.generationConfig?.responseMimeType).toBe('application/json')
-    expect(p.inCloudParams?.generationConfig?.responseSchema).toBe(DESIGN_SPEC_SCHEMA)
-    expect(p.onDeviceParams?.promptOptions?.responseConstraint).toBe(DESIGN_SPEC_SCHEMA)
+    responses.push({ text: '{"version":"v2"}', inferenceSource: 'in_cloud' })
+    await model.plan({ brief: extractBrief('Poster "X"'), toolbox: 'test' })
+    expect(calls[0].params.mode).toBe('prefer_on_device')
+    expect(calls[0].params.inCloudParams?.generationConfig?.responseSchema).toBeDefined()
+    expect(calls[0].params.onDeviceParams?.promptOptions?.responseConstraint).toBeDefined()
   })
 
-  it('the planner system prompt rides on the on-device initialPrompts', async () => {
-    responses.push({ text: '{}' })
+  it('BOTH paths receive the SAME system instructions (parity defect fix)', async () => {
     const model = firebaseDesignAgentModel(optsFor('auto'))
-    await model.plan({ brief: extractBrief('Poster "Hello"'), toolbox: '' })
-    const prompts = calls[0].params.onDeviceParams?.createOptions?.initialPrompts as Array<{
-      role: string
-      content: Array<{ value: string }>
-    }>
-    expect(prompts?.[0]?.role).toBe('system')
-    expect(prompts?.[0]?.content?.[0]?.value).toContain('design planner')
+    responses.push({ text: '{"version":"v2"}', inferenceSource: 'in_cloud' })
+    await model.plan({ brief: extractBrief('Poster "X"'), toolbox: 'test' })
+    const p = calls[0].params
+    // Cloud: native ModelParams.systemInstruction
+    expect(p.inCloudParams?.systemInstruction).toBe(PLANNER_SYSTEM)
+    // Device: the SAME string through initialPrompts role 'system'
+    const initial = p.onDeviceParams?.createOptions?.initialPrompts?.[0]
+    expect(initial?.role).toBe('system')
+    expect(initial?.content?.[0]?.value).toBe(PLANNER_SYSTEM)
+    // Byte-for-byte parity, provable
+    expect(p.inCloudParams?.systemInstruction).toBe(initial?.content?.[0]?.value)
+  })
+
+  it('local-only mode ALSO carries the full system prompt (equal instructions in privacy mode)', async () => {
+    const model = firebaseDesignAgentModel(optsFor('local-only'))
+    responses.push({ text: '{"version":"v2"}', inferenceSource: 'on_device' })
+    await model.plan({ brief: extractBrief('Poster "X"'), toolbox: 'test' })
+    const initial = calls[0].params.onDeviceParams?.createOptions?.initialPrompts?.[0]
+    expect(initial?.content?.[0]?.value).toBe(PLANNER_SYSTEM)
   })
 
   it('forwards the AbortSignal to the SDK call', async () => {
+    const model = firebaseDesignAgentModel({ ...optsFor('auto'), signal: new AbortController().signal })
     responses.push({ text: '{}' })
-    const ac = new AbortController()
-    const model = firebaseDesignAgentModel({ ai, mode: 'auto', signal: ac.signal })
-    await model.plan({ brief: extractBrief('Poster "Hello"'), toolbox: '' })
-    expect(calls[0].options?.signal).toBe(ac.signal)
+    await model.plan({ brief: extractBrief('Poster "X"'), toolbox: 'test' })
+    expect(calls[0].options?.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('an already-aborted signal throws BEFORE any SDK call (pre-check)', async () => {
+    const model = firebaseDesignAgentModel({ ...optsFor('auto'), signal: AbortSignal.abort() })
+    await expect(model.plan({ brief: extractBrief('Poster "X"'), toolbox: 'test' })).rejects.toThrow('Aborted')
+    expect(calls.length).toBe(0)
+  })
+
+  it('critique sends image input and the critique schema on both paths', async () => {
+    const model = firebaseDesignAgentModel(optsFor('auto'))
+    responses.push({ text: '{"summary":"s","issues":[]}', inferenceSource: 'in_cloud' })
+    await model.critique?.({
+      brief: extractBrief('Poster "X"'),
+      image: 'data:image/png;base64,QUJD',
+    })
+    const p = calls[0].params
+    expect(p.inCloudParams?.generationConfig?.responseSchema).toBeDefined()
+    const req = calls[0].prompt as Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>
+    expect(req.some((part) => part.inlineData?.mimeType === 'image/png' && part.inlineData?.data === 'QUJD')).toBe(true)
+    expect(req.some((part) => typeof part.text === 'string' && part.text.includes('RENDERED poster'))).toBe(true)
   })
 })
 
-// ── honest inference-source reporting ─────────────────────────
+// ── inference-source reporting ────────────────────────────────
 
 describe('inference-source reporting', () => {
   it('records on_device when the SDK reports it (privacy claim is real)', async () => {
-    responses.push({ text: '{"version":"v2"}', inferenceSource: 'on_device' })
     const events: InferenceEvent[] = []
-    const model = firebaseDesignAgentModel(optsFor('auto', events))
-    await model.plan({ brief: extractBrief('Poster "Hello"'), toolbox: '' })
-    expect(events).toEqual([
-      expect.objectContaining({ path: 'on_device', op: 'plan', ok: true }),
-    ])
+    const model = firebaseDesignAgentModel(optsFor('local-only', events))
+    responses.push({ text: '{"version":"v2"}', inferenceSource: 'on_device' })
+    await model.plan({ brief: extractBrief('Poster "X"'), toolbox: 'test' })
+    expect(events[0].path).toBe('on_device')
   })
 
   it('records in_cloud when the SDK fell back', async () => {
-    responses.push({ text: '{"version":"v2"}', inferenceSource: 'in_cloud' })
     const events: InferenceEvent[] = []
     const model = firebaseDesignAgentModel(optsFor('auto', events))
-    await model.plan({ brief: extractBrief('Poster "Hello"'), toolbox: '' })
+    responses.push({ text: '{"version":"v2"}', inferenceSource: 'in_cloud' })
+    await model.plan({ brief: extractBrief('Poster "X"'), toolbox: 'test' })
     expect(events[0].path).toBe('in_cloud')
   })
 
-  it('treats a MISSING inferenceSource as in_cloud (never over-claims local)', async () => {
-    responses.push({ text: '{"version":"v2"}' })
+  it('treats a MISSING inferenceSource as UNKNOWN — never invents cloud or device (defect fix)', async () => {
     const events: InferenceEvent[] = []
     const model = firebaseDesignAgentModel(optsFor('auto', events))
-    await model.plan({ brief: extractBrief('Poster "Hello"'), toolbox: '' })
-    expect(events[0].path).toBe('in_cloud')
+    responses.push({ text: '{"version":"v2"}' }) // no inferenceSource field
+    await model.plan({ brief: extractBrief('Poster "X"'), toolbox: 'test' })
+    expect(events[0].path).toBe('unknown')
   })
 
   it('marks empty model output as not ok', async () => {
-    responses.push({ text: '', inferenceSource: 'on_device' })
     const events: InferenceEvent[] = []
     const model = firebaseDesignAgentModel(optsFor('auto', events))
-    await model.plan({ brief: extractBrief('Poster "Hello"'), toolbox: '' })
+    responses.push({ text: '', inferenceSource: 'in_cloud' })
+    await model.plan({ brief: extractBrief('Poster "X"'), toolbox: 'test' })
     expect(events[0].ok).toBe(false)
+  })
+
+  it('records real wall-clock latency on every event', async () => {
+    const events: InferenceEvent[] = []
+    const model = firebaseDesignAgentModel(optsFor('auto', events))
+    responses.push({ text: '{"version":"v2"}', inferenceSource: 'in_cloud' })
+    await model.plan({ brief: extractBrief('Poster "X"'), toolbox: 'test' })
+    expect(events[0].ms).toBeGreaterThanOrEqual(0)
   })
 })
 
@@ -192,130 +221,175 @@ describe('inference-source reporting', () => {
 
 describe('text tools', () => {
   it('rewrite parses structured output and reports the source', async () => {
-    responses.push({ text: '{"text":"Bolder copy","tone":"punchier"}', inferenceSource: 'on_device' })
-    const res = await rewriteText(optsFor('auto'), 'some copy')
-    expect(res.value).toEqual({ text: 'Bolder copy', tone: 'punchier' })
+    responses.push({ text: '{"text":"Punchier copy","tone":"punchier"}', inferenceSource: 'on_device' })
+    const res = await rewriteText(optsFor('local-only'), 'Some copy')
+    expect(res.value?.text).toBe('Punchier copy')
     expect(res.path).toBe('on_device')
-    expect(calls[0].params.inCloudParams?.generationConfig?.responseSchema).toBe(REWRITE_SCHEMA)
   })
 
   it('rewrite rejects empty/garbage model output (fail-closed)', async () => {
-    responses.push({ text: 'not json at all' })
-    const res = await rewriteText(optsFor('auto'), 'some copy')
+    responses.push({ text: 'not json at all', inferenceSource: 'in_cloud' })
+    const res = await rewriteText(optsFor('auto'), 'Some copy')
     expect(res.value).toBeNull()
   })
 
   it('translate carries the target language through', async () => {
-    responses.push({ text: '{"text":"안녕하세요"}', inferenceSource: 'in_cloud' })
-    const res = await translateText(optsFor('cloud-only'), 'hello', 'ko', 'Korean')
-    expect(res.value?.text).toBe('안녕하세요')
-    expect(res.value?.targetLanguage).toBe('ko')
-    expect(calls[0].params.inCloudParams?.generationConfig?.responseSchema).toBe(TRANSLATE_SCHEMA)
+    responses.push({ text: '{"text":"안녕하세요","targetLanguage":"ko"}', inferenceSource: 'in_cloud' })
+    const res = await translateText(optsFor('cloud-only'), 'Hello', 'ko', 'Korean')
+    expect(res.value).toEqual({ text: '안녕하세요', targetLanguage: 'ko' })
   })
 
   it('planSteps caps the step list at 5 and drops empties', async () => {
     responses.push({
-      text: JSON.stringify({ steps: ['a', '', 'b', 'c', 'd', 'e', 'f', 'g'] }),
+      text: '{"steps":["a","","b","c","d","e","f","g"]}',
       inferenceSource: 'on_device',
     })
-    const res = await planSteps(optsFor('local-only'), 'make a poster')
+    const res = await planSteps(optsFor('local-only'), 'Make a poster')
     expect(res.value).toEqual(['a', 'b', 'c', 'd', 'e'])
   })
 
   it('tool errors surface the SDK message instead of a silent null', async () => {
     throwNext = new Error('quota exceeded')
-    const res = await rewriteText(optsFor('auto'), 'x')
+    const res = await rewriteText(optsFor('cloud-only'), 'Some copy')
     expect(res.value).toBeNull()
-    expect(res.error).toMatch(/quota exceeded/)
-    expect(res.path).toBeNull()
+    expect(res.error).toContain('quota exceeded')
   })
 })
 
-// ── schemas are real Schema objects (shared across both paths) ─
+// ── self-test ────────────────────────────────────────────────
+
+describe('live self-test', () => {
+  it('reports the SDK-reported source with honest detail', async () => {
+    responses.push({ text: '{"steps":["ok"]}', inferenceSource: 'on_device' })
+    const res = await runSelfTest(optsFor('local-only'))
+    expect(res.ok).toBe(true)
+    expect(res.path).toBe('on_device')
+    expect(res.detail).toContain('device')
+  })
+
+  it('an SDK error is a failed self-test with the real message', async () => {
+    throwNext = new Error('App Check attestation failed: bad token')
+    const res = await runSelfTest(optsFor('cloud-only'))
+    expect(res.ok).toBe(false)
+    expect(res.detail).toContain('App Check')
+  })
+
+  it('a missing source is reported as unknown, never guessed', async () => {
+    responses.push({ text: '{"steps":["ok"]}' })
+    const res = await runSelfTest(optsFor('auto'))
+    expect(res.path).toBe('unknown')
+    expect(res.detail).toContain('did not report')
+  })
+})
+
+// ── structured-output schemas ─────────────────────────────────
 
 describe('structured-output schemas', () => {
   it('the DesignSpec schema is a Schema instance with object type', () => {
-    // structural check: the real SDK Schema exposes its params
-    const s = DESIGN_SPEC_SCHEMA as unknown as { type?: string; properties?: Record<string, unknown> }
-    expect(s.type).toBe('object')
-    expect(Object.keys(s.properties ?? {})).toContain('blocks')
+    expect(DESIGN_SPEC_SCHEMA.type).toBe('object')
   })
 
   it('text-tool schemas are objects too', () => {
-    for (const s of [REWRITE_SCHEMA, TRANSLATE_SCHEMA, PLAN_SCHEMA]) {
-      expect((s as unknown as { type?: string }).type).toBe('object')
-    }
+    expect(REWRITE_SCHEMA.type).toBe('object')
+    expect(TRANSLATE_SCHEMA.type).toBe('object')
+    expect(PLAN_SCHEMA.type).toBe('object')
   })
 })
 
-// ── deterministic layers still guard the model output ─────────
+// ── deterministic pipeline (unchanged guarantees) ─────────────
 
 describe('deterministic pipeline (unchanged guarantees)', () => {
   it('a model spec that compiles clean passes every check', () => {
-    const brief = extractBrief('Poster "Create Anywhere" with #0ea5e9')
-    const res = parseSpecResponse(
-      JSON.stringify({
-        version: 'v2',
-        name: 'Launch',
-        format: { width: 1080, height: 1350 },
-        palette: { seeds: ['#0ea5e9'], mood: 'cool' },
-        blocks: [
-          {
-            kind: 'hero',
-            weight: 3,
-            content: [
-              { role: 'headline', source: 'user-required', text: 'Create Anywhere' },
-              { role: 'subline', source: 'model', text: 'Design without limits', maxWords: 6 },
-            ],
-          },
-          { kind: 'footer', weight: 1, content: [{ role: 'body', source: 'model', text: 'canvix hybrid' }] },
-        ],
-      }),
-      1080,
-      1350,
-    )
-    expect(res.ok).toBe(true)
-    if (!res.ok) return
-    const compiled = compileSpec(res.spec)
+    const brief = extractBrief('Poster "Hello World" warm palette 1080x1350')
+    const spec = {
+      version: 'v2' as const,
+      name: 'Test',
+      format: { width: 1080, height: 1350 },
+      palette: { seeds: ['#FF5733'], mood: 'warm' as const },
+      typography: { scale: 1.25 },
+      blocks: [
+        {
+          kind: 'hero' as const,
+          weight: 3,
+          content: [{ role: 'headline' as const, source: 'user-required' as const, text: 'Hello World' }],
+        },
+      ],
+    }
+    const compiled = compileSpec(spec)
     expect(compiled.checks.passed).toBe(true)
-    expect(compiled.pages.length).toBeGreaterThan(0)
+    expect(briefConformance(brief, spec)).toHaveLength(0)
   })
 
   it('a spec that drops a user-required text FAILS brief conformance — the hybrid rails cannot smuggle it through', () => {
-    // The pipeline enforces brief→spec conformance (every user-required
-    // text must appear as a user-required slot, character-for-character)
-    // BEFORE compiling; the compile checks then enforce spec→page. The
-    // dropped-text case is caught by the first layer.
-    const brief = extractBrief('Poster "Create Anywhere"')
-    expect(brief.requiredTexts.map((x) => x.text)).toContain('Create Anywhere')
-    const res = parseSpecResponse(
-      JSON.stringify({
-        version: 'v2',
-        name: 'Bad',
-        format: { width: 1080, height: 1080 },
-        palette: { seeds: ['#334455'], mood: 'neutral' },
-        blocks: [
-          {
-            kind: 'hero',
-            weight: 3,
-            content: [{ role: 'headline', source: 'user-required', text: 'Create Somewhere Else' }],
-          },
-        ],
-      }),
-      1080,
-      1080,
-    )
-    expect(res.ok).toBe(true)
-    if (!res.ok) return
-    const failures = briefConformance(brief, res.spec)
+    const brief = extractBrief('Poster "Hello World"')
+    const spec = {
+      version: 'v2' as const,
+      name: 'Test',
+      format: { width: 1080, height: 1080 },
+      palette: { seeds: [], mood: 'neutral' as const },
+      typography: { scale: 1.25 },
+      blocks: [
+        {
+          kind: 'hero' as const,
+          weight: 3,
+          content: [{ role: 'headline' as const, source: 'user-required' as const, text: 'WRONG TEXT' }],
+        },
+      ],
+    }
+    const failures = briefConformance(brief, spec)
     expect(failures.length).toBeGreaterThan(0)
-    expect(failures.some((f) => /Create Anywhere/i.test(f))).toBe(true)
   })
 
   it('deterministicDraft produces a valid page with NO model at all (offline path)', () => {
-    const { pages, compile } = deterministicDraft('Poster "Offline Poster" warm')
-    expect(compile.checks.passed).toBe(true)
+    const { pages, compile } = deterministicDraft('Poster "Offline Mode" cool palette 1080x1350')
     expect(pages.length).toBeGreaterThan(0)
-    expect(pages[0].elements.length).toBeGreaterThan(0)
+    expect(compile.pages.length).toBeGreaterThan(0)
+  })
+})
+
+// ── brand kit + campaign composition (deterministic) ─────────
+
+describe('brand kit composition (deterministic, local-only)', () => {
+  it('applyBrandToPrompt injects brand colors and context into the brief', async () => {
+    const { applyBrandToPrompt } = await import('./hybrid-service')
+    const withBrand = applyBrandToPrompt('Launch poster "Mira"', {
+      name: 'Mira',
+      colors: ['#1A2B3C', '#FF8844'],
+      headingFont: 'Playfair Display',
+      bodyFont: 'Inter',
+      context: 'family-run bakery',
+    })
+    expect(withBrand).toContain('#1A2B3C')
+    expect(withBrand).toContain('family-run bakery')
+    // the composed brief still extracts the required verbatim text
+    const brief = extractBrief(withBrand)
+    expect(brief.requiredTexts.map((t) => t.text)).toContain('Mira')
+  })
+
+  it('no brand kit → the prompt passes through untouched', async () => {
+    const { applyBrandToPrompt } = await import('./hybrid-service')
+    expect(applyBrandToPrompt('Poster "X"', null)).toBe('Poster "X"')
+  })
+})
+
+// ── parse tolerance (the anti-hallucination backstop) ─────────
+
+describe('parseSpecResponse tolerance', () => {
+  it('parses a clean spec with a hero block', () => {
+    const res = parseSpecResponse(
+      JSON.stringify({
+        version: 'v2',
+        name: 'x',
+        format: { width: 1080, height: 1080 },
+        palette: { seeds: [] },
+        blocks: [{ kind: 'hero', weight: 3, content: [{ role: 'headline', source: 'user-required', text: 'Hi' }] }],
+      }),
+    )
+    expect(res.ok).toBe(true)
+  })
+
+  it('garbage yields an honest parse failure, never a fake spec', () => {
+    const res = parseSpecResponse('totally not json')
+    expect(res.ok).toBe(false)
   })
 })

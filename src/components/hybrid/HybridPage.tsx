@@ -1,19 +1,27 @@
 // ─────────────────────────────────────────────────────────────
-// Canvix Hybrid — competition UI shell (single self-contained
-// client surface at /hybrid). Everything Firebase-facing lives
-// here; the production Canvix app is untouched.
+// Canvix Hybrid — the competition workspace (#BuildHybridAI 2026).
 //
-// Sections:
-//   1. Setup/onboarding — Firebase config check, App Check state,
-//      on-device model status + download UX (user-gesture gated).
-//   2. Mode selector — Auto (cloud fallback) / Local-only
-//      (privacy) / Cloud-only, with honest availability info.
-//   3. Poster generation — prompt → DesignAgent pipeline on hybrid
-//      rails → deterministic validation report → live SVG preview
-//      → "Open in full editor".
-//   4. Text tools — rewrite/translate on the same hybrid rails.
-//   5. Offline editing — a blank canvas the user can edit with the
-//      full editor even with no connectivity (no AI).
+// A complete private, offline-capable AI creative workspace, not a
+// proof-of-concept page. Everything Firebase-facing lives here and
+// in src/lib/hybrid/**; the production Canvix app is untouched.
+//
+// Sections (top → bottom, the user journey):
+//   0. Connectivity + honest environment strip.
+//   1. Setup — Firebase config, App Check state (explicit token
+//      result), on-device model status + download UX (user-gesture
+//      gated), one-click live self-test.
+//   2. Brand kit — local-only brand context (localStorage), applied
+//      deterministically to every prompt in this workspace.
+//   3. Create — single poster OR multi-format campaign; three
+//      inference modes; live inference-event log (source per call,
+//      'unknown' displayed as unknown); verified output preview;
+//      Open in full editor (persisted server-side when online).
+//   4. Refine — progressive cloud refinement with EXPLICIT consent,
+//      preserving the original for comparison.
+//   5. History — local, private session history (reopen / delete).
+//   6. Text tools — rewrite/translate on the same hybrid rails.
+//   7. Offline — blank canvas + deterministic draft, both fully
+//      editable with zero AI and zero network.
 // ─────────────────────────────────────────────────────────────
 
 'use client'
@@ -27,33 +35,50 @@ import { useAppStore } from '@/store/app-store'
 import { useT } from '@/lib/i18n'
 import {
   Sparkles, Cloud, HardDrive, ShieldCheck, WifiOff, Loader2, Download,
-  CheckCircle2, AlertTriangle, XCircle, ChevronDown, Pencil, RefreshCw,
-  Languages, ArrowRight, Lock, Info,
+  CheckCircle2, AlertTriangle, XCircle, Pencil, RefreshCw, Languages,
+  ArrowRight, Lock, Info, HelpCircle, Trash2, History, Palette, Zap,
 } from 'lucide-react'
 import {
   generatePoster,
+  generateCampaign,
+  refineWithCloud,
   deterministicDraft,
   blankPage,
   toDesignRecord,
+  persistDesignServerSide,
+  applyBrandToPrompt,
+  loadBrandKit,
+  saveBrandKit,
+  loadHistory,
+  saveHistoryEntry,
+  deleteHistoryEntry,
+  CAMPAIGN_FORMATS,
   rewriteText,
   translateText,
+  runSelfTest,
   type HybridMode,
   type InferenceEvent,
   type DeviceModelStatus,
+  type BrandKit,
+  type HybridHistoryEntry,
+  type CampaignResult,
+  type CampaignFormat,
 } from '@/lib/hybrid/hybrid-service'
-import { readFirebaseConfig, probeDeviceModel } from '@/lib/hybrid/hybrid-service'
+import { readFirebaseConfig, probeDeviceModel, subscribeAppCheckState, type AppCheckState } from '@/lib/hybrid/hybrid-service'
 import { getHybridAI } from '@/lib/hybrid/firebase-client'
 import type { DesignAgentRun } from '@/lib/design-agent/pipeline'
 
 // ── tiny local components ─────────────────────────────────────
 
-function Badge({ tone, children }: { tone: 'local' | 'cloud' | 'muted'; children: React.ReactNode }) {
+function Badge({ tone, children }: { tone: 'local' | 'cloud' | 'unknown' | 'muted'; children: React.ReactNode }) {
   const cls =
     tone === 'local'
       ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
       : tone === 'cloud'
         ? 'bg-sky-500/15 text-sky-700 dark:text-sky-400 border-sky-500/30'
-        : 'bg-muted text-muted-foreground border-border'
+        : tone === 'unknown'
+          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30'
+          : 'bg-muted text-muted-foreground border-border'
   return (
     <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium ${cls}`}>
       {children}
@@ -61,8 +86,23 @@ function Badge({ tone, children }: { tone: 'local' | 'cloud' | 'muted'; children
   )
 }
 
-function PathIcon({ path }: { path: 'on_device' | 'in_cloud' }) {
-  return path === 'on_device' ? <HardDrive className="h-3 w-3" /> : <Cloud className="h-3 w-3" />
+function PathIcon({ path }: { path: 'on_device' | 'in_cloud' | 'unknown' }) {
+  if (path === 'on_device') return <HardDrive className="h-3 w-3" />
+  if (path === 'in_cloud') return <Cloud className="h-3 w-3" />
+  return <HelpCircle className="h-3 w-3" />
+}
+
+function pathTone(path: 'on_device' | 'in_cloud' | 'unknown' | null): 'local' | 'cloud' | 'unknown' | 'muted' {
+  if (path === 'on_device') return 'local'
+  if (path === 'in_cloud') return 'cloud'
+  if (path === 'unknown') return 'unknown'
+  return 'muted'
+}
+
+function pathLabel(path: 'on_device' | 'in_cloud' | 'unknown'): string {
+  if (path === 'on_device') return 'device'
+  if (path === 'in_cloud') return 'cloud'
+  return 'unknown'
 }
 
 export default function HybridPage() {
@@ -71,38 +111,75 @@ export default function HybridPage() {
   const openEditor = useAppStore((s) => s.openEditor)
   const goLanding = useAppStore((s) => s.goLanding)
 
+  // ── environment ─────────────────────────────────────────────
   const [firebaseReady, setFirebaseReady] = useState<boolean | null>(null)
-  const [appCheckOk, setAppCheckOk] = useState<boolean | null>(null)
+  const [appCheckState, setAppCheckState] = useState<AppCheckState>({ state: 'unconfigured' })
   const [deviceStatus, setDeviceStatus] = useState<DeviceModelStatus>({ state: 'no-api' })
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null)
+  const [online, setOnline] = useState(true)
   const [mode, setMode] = useState<HybridMode>('auto')
 
+  // ── brand kit ───────────────────────────────────────────────
+  const [brand, setBrand] = useState<BrandKit | null>(null)
+  const [brandOpen, setBrandOpen] = useState(false)
+
+  // ── generation ──────────────────────────────────────────────
   const [prompt, setPrompt] = useState('')
+  const [scope, setScope] = useState<'single' | 'campaign'>('single')
+  const [formats, setFormats] = useState<string[]>(CAMPAIGN_FORMATS.map((f) => f.id))
   const [busy, setBusy] = useState(false)
   const [run, setRun] = useState<DesignAgentRun | null>(null)
+  const [campaign, setCampaign] = useState<CampaignResult[] | null>(null)
   const [events, setEvents] = useState<InferenceEvent[]>([])
   const [previewSvg, setPreviewSvg] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+  const [stages, setStages] = useState<string[]>([])
+
+  // ── refinement ──────────────────────────────────────────────
+  const [cloudConsent, setCloudConsent] = useState(false)
+  const [refineBusy, setRefineBusy] = useState(false)
+  const [refinedRun, setRefinedRun] = useState<DesignAgentRun | null>(null)
+  const [refinedSvg, setRefinedSvg] = useState<string | null>(null)
+
+  // ── self-test / tools / history ─────────────────────────────
+  const [selfTest, setSelfTest] = useState<{ ok: boolean; path: string; ms: number; detail: string } | null>(null)
+  const [selfTestBusy, setSelfTestBusy] = useState(false)
   const [toolBusy, setToolBusy] = useState(false)
-  const [toolOutput, setToolOutput] = useState<{ text: string; path: 'on_device' | 'in_cloud' | null; kind: string } | null>(null)
+  const [toolOutput, setToolOutput] = useState<{ text: string; path: 'on_device' | 'in_cloud' | 'unknown' | null; kind: string } | null>(null)
   const [toolInput, setToolInput] = useState('')
   const [targetLang, setTargetLang] = useState('ko')
-  const abortRef = useRef<AbortController | null>(null)
+  const [history, setHistory] = useState<HybridHistoryEntry[]>([])
 
   // ── environment probing (honest, on mount) ──────────────────
-  // Both updates are async-sourced (env read defers to the probe
-  // microtask too) to avoid a synchronous setState cascade in the
-  // effect — the lint rule exists for exactly this pattern.
   useEffect(() => {
     let cancelled = false
     Promise.resolve().then(() => {
-      if (!cancelled) setFirebaseReady(readFirebaseConfig() !== null)
+      if (!cancelled) {
+        setFirebaseReady(readFirebaseConfig() !== null)
+        setHistory(loadHistory())
+        setBrand(loadBrandKit())
+      }
     })
     probeDeviceModel().then((status) => {
       if (!cancelled) setDeviceStatus(status)
     })
+    const unsubscribe = subscribeAppCheckState((s) => setAppCheckState(s))
     return () => {
       cancelled = true
+      unsubscribe()
+    }
+  }, [])
+
+  // ── connectivity indicator ──────────────────────────────────
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine)
+    update()
+    window.addEventListener('online', update)
+    window.addEventListener('offline', update)
+    return () => {
+      window.removeEventListener('online', update)
+      window.removeEventListener('offline', update)
     }
   }, [])
 
@@ -111,10 +188,11 @@ export default function HybridPage() {
     if (firebaseReady !== true) return
     let cancelled = false
     getHybridAI()
-      .then(() => !cancelled && setAppCheckOk(true))
+      .then(() => {
+        if (!cancelled) setAppCheckState((prev) => (prev.state === 'token-ok' ? prev : prev))
+      })
       .catch((err: unknown) => {
-        if (!cancelled) {
-          setAppCheckOk(false)
+        if (!cancelled && !(err instanceof Error && err.message.includes('App Check'))) {
           setError(err instanceof Error ? err.message : String(err))
         }
       })
@@ -122,6 +200,23 @@ export default function HybridPage() {
       cancelled = true
     }
   }, [firebaseReady])
+
+  // ── offline resilience: prefetch the editor chunk on idle ────
+  // The editor is code-split; offline-first UX needs it warm BEFORE
+  // the network drops. requestIdleCallback + dynamic import warms
+  // the chunk with zero impact on first paint.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const warm = () => {
+      import('@/components/editor/Editor').catch(() => undefined)
+    }
+    if ('requestIdleCallback' in window) {
+      const id = (window as unknown as { requestIdleCallback: (cb: () => void) => number }).requestIdleCallback(warm)
+      return () => (window as unknown as { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(id)
+    }
+    const t = setTimeout(warm, 2500)
+    return () => clearTimeout(t)
+  }, [])
 
   // ── device model download (user gesture required) ───────────
   const downloadModel = useCallback(async () => {
@@ -142,29 +237,89 @@ export default function HybridPage() {
     }
   }, [toast])
 
-  // ── poster generation ───────────────────────────────────────
+  // ── live self-test (judges' one-click proof) ────────────────
+  const selfTestRun = useCallback(async () => {
+    if (selfTestBusy) return
+    setSelfTestBusy(true)
+    setSelfTest(null)
+    try {
+      const ai = await getHybridAI()
+      const result = await runSelfTest({ ai, mode })
+      setSelfTest(result)
+    } catch (err) {
+      setSelfTest({ ok: false, path: 'unknown', ms: 0, detail: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setSelfTestBusy(false)
+    }
+  }, [selfTestBusy, mode])
+
+  // ── generation core ─────────────────────────────────────────
+  const effectivePrompt = useMemo(() => applyBrandToPrompt(prompt.trim(), brand), [prompt, brand])
   const generate = useCallback(async () => {
     const p = prompt.trim()
     if (!p || busy) return
     setBusy(true)
     setError(null)
     setRun(null)
+    setCampaign(null)
     setEvents([])
     setPreviewSvg(null)
+    setRefinedRun(null)
+    setRefinedSvg(null)
+    setStages([])
     const ac = new AbortController()
     abortRef.current = ac
     try {
-      const result = await generatePoster({
-        prompt: p,
-        mode,
-        signal: ac.signal,
-        onInference: (e) => setEvents((prev) => [...prev, e]),
-      })
-      setRun(result.run)
-      if (result.run.pages?.length) {
-        const { exportPageToSVG } = await import('@/lib/svg-export')
-        const page = result.run.pages[0]
-        setPreviewSvg(exportPageToSVG(page, page.width ?? 1080, page.height ?? 1080))
+      if (scope === 'campaign') {
+        const chosen = CAMPAIGN_FORMATS.filter((f) => formats.includes(f.id))
+        const results = await generateCampaign({
+          prompt: effectivePrompt,
+          mode,
+          signal: ac.signal,
+          formats: chosen.length ? chosen : CAMPAIGN_FORMATS,
+          onInference: (e) => setEvents((prev) => [...prev, e]),
+        })
+        setCampaign(results)
+        const firstOk = results.find((r) => r.run?.pages?.length)
+        if (firstOk?.run?.pages?.length) {
+          const { exportPageToSVG } = await import('@/lib/svg-export')
+          const page = firstOk.run.pages[0]
+          setPreviewSvg(exportPageToSVG(page, page.width ?? 1080, page.height ?? 1080))
+        }
+      } else {
+        const { createSvgRenderer } = await import('@/lib/hybrid/hybrid-service')
+        const renderer = createSvgRenderer()
+        const result = await generatePoster({
+          prompt: effectivePrompt,
+          mode,
+          signal: ac.signal,
+          renderer: renderer ?? undefined,
+          onInference: (e) => setEvents((prev) => [...prev, e]),
+        })
+        setRun(result.run)
+        if (result.run.report?.stages) setStages(result.run.report.stages.map((s) => `${s.ok ? '✓' : '✗'} ${s.name}: ${s.detail}`))
+        if (result.run.pages?.length) {
+          const { exportPageToSVG } = await import('@/lib/svg-export')
+          const page = result.run.pages[0]
+          setPreviewSvg(exportPageToSVG(page, page.width ?? 1080, page.height ?? 1080))
+        }
+        // local, private history (never uploaded)
+        if (result.run.pages?.length) {
+          const page = result.run.pages[0]
+          setHistory(
+            saveHistoryEntry({
+              id: `hybrid-${Date.now().toString(36)}`,
+              name: p.slice(0, 48),
+              width: page.width ?? 1080,
+              height: page.height ?? 1080,
+              pages: result.run.pages,
+              source: mode,
+              createdAt: new Date().toISOString(),
+              events: result.inferenceEvents,
+              outcome: result.run.outcome,
+            }),
+          )
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -172,7 +327,51 @@ export default function HybridPage() {
       setBusy(false)
       abortRef.current = null
     }
-  }, [prompt, busy, mode])
+  }, [prompt, busy, mode, scope, formats, effectivePrompt])
+
+  // ── progressive cloud refinement (explicit consent) ─────────
+  const refine = useCallback(async () => {
+    if (!prompt.trim() || refineBusy || !cloudConsent) return
+    setRefineBusy(true)
+    setError(null)
+    try {
+      const { createSvgRenderer } = await import('@/lib/hybrid/hybrid-service')
+      const renderer = createSvgRenderer()
+      const result = await refineWithCloud({
+        prompt: effectivePrompt,
+        mode: 'cloud-only',
+        renderer: renderer ?? undefined,
+        signal: undefined,
+      })
+      setRefinedRun(result.run)
+      if (result.run.pages?.length) {
+        const { exportPageToSVG } = await import('@/lib/svg-export')
+        const page = result.run.pages[0]
+        setRefinedSvg(exportPageToSVG(page, page.width ?? 1080, page.height ?? 1080))
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setRefineBusy(false)
+    }
+  }, [prompt, refineBusy, cloudConsent, effectivePrompt])
+
+  // ── open in the full editor (persisted when online) ─────────
+  const openInEditor = useCallback(
+    async (pages: import('@/lib/types').PageData[], name: string) => {
+      if (!pages?.length) return
+      const page = pages[0]
+      const rec = toDesignRecord(pages, name, page.width ?? 1080, page.height ?? 1080)
+      openEditor(rec as never)
+      // Persist server-side so refresh/autosave work; on failure
+      // the in-memory design stays open and the editor says so.
+      const id = await persistDesignServerSide(rec)
+      if (id) {
+        toast({ title: 'Saved to your workspace', description: 'This design now has a permanent link and autosaves.' })
+      }
+    },
+    [openEditor, toast],
+  )
 
   // ── offline / no-AI deterministic draft ─────────────────────
   const draftOffline = useCallback(() => {
@@ -188,13 +387,17 @@ export default function HybridPage() {
     openEditor(rec as never)
   }, [openEditor])
 
-  // ── open AI result in the full editor ───────────────────────
-  const openInEditor = useCallback(() => {
-    if (!run?.pages?.length) return
-    const page = run.pages[0]
-    const rec = toDesignRecord(run.pages, 'Hybrid poster', page.width ?? 1080, page.height ?? 1080)
-    openEditor(rec as never)
-  }, [run, openEditor])
+  // ── history actions ─────────────────────────────────────────
+  const reopenHistory = useCallback(
+    (entry: HybridHistoryEntry) => {
+      openEditor(toDesignRecord(entry.pages, entry.name, entry.width, entry.height) as never)
+    },
+    [openEditor],
+  )
+
+  const removeHistory = useCallback((id: string) => {
+    setHistory(deleteHistoryEntry(id))
+  }, [])
 
   // ── text tools ──────────────────────────────────────────────
   const runTool = useCallback(
@@ -210,7 +413,7 @@ export default function HybridPage() {
         const res =
           kind === 'rewrite'
             ? await rewriteText(opts, input)
-            : await translateText(opts, input, targetLang, targetLang === 'ko' ? 'Korean' : targetLang)
+            : await translateText(opts, input, targetLang, targetLang === 'ko' ? 'Korean' : targetLang === 'ja' ? 'Japanese' : targetLang === 'es' ? 'Spanish' : 'English')
         if (res.value) {
           setToolOutput({ text: res.value.text, path: res.path, kind })
         } else {
@@ -225,15 +428,25 @@ export default function HybridPage() {
     [toolInput, toolBusy, mode, targetLang],
   )
 
+  // ── brand kit actions ───────────────────────────────────────
+  const saveBrand = useCallback(
+    (kit: BrandKit) => {
+      saveBrandKit(kit)
+      setBrand(kit)
+      toast({ title: 'Brand kit saved', description: 'Stored only in this browser (localStorage) — never uploaded.' })
+    },
+    [toast],
+  )
+
   // ── derived UI state ────────────────────────────────────────
-  const localCapable = deviceStatus.state === 'available' || deviceStatus.state === 'downloadable'
   const modeBlocked =
-    (mode === 'local-only' && deviceStatus.state !== 'available')
+    mode === 'local-only' && deviceStatus.state !== 'available'
       ? 'On-device model not ready — download it first (privacy mode never falls back to cloud).'
       : null
   const lastPath = events.length ? events[events.length - 1].path : null
   const allLocal = events.length > 0 && events.every((e) => e.path === 'on_device')
   const anyCloud = events.some((e) => e.path === 'in_cloud')
+  const anyUnknown = events.some((e) => e.path === 'unknown')
 
   const checks = run?.checks
   const failedChecks = useMemo(() => {
@@ -243,7 +456,7 @@ export default function HybridPage() {
 
   return (
     <div className="min-h-screen bg-background text-foreground">
-      <header className="border-b border-border">
+      <header className="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/75">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-violet-500 to-fuchsia-500 text-white">
@@ -251,14 +464,19 @@ export default function HybridPage() {
             </div>
             <div>
               <h1 className="text-base font-semibold leading-tight">Canvix Hybrid</h1>
-              <p className="text-xs text-muted-foreground">#BuildHybridAI 2026 edition</p>
+              <p className="text-xs text-muted-foreground">Private, offline-capable AI design studio</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
+            {!online && (
+              <Badge tone="muted">
+                <WifiOff className="h-3 w-3" /> offline
+              </Badge>
+            )}
             {lastPath && (
-              <Badge tone={allLocal ? 'local' : anyCloud ? 'cloud' : 'muted'}>
+              <Badge tone={allLocal ? 'local' : anyCloud ? 'cloud' : anyUnknown ? 'unknown' : 'muted'}>
                 <PathIcon path={lastPath} />
-                {allLocal ? '100% on-device' : anyCloud ? 'cloud used' : 'inferred'}
+                {allLocal ? '100% on-device' : anyCloud ? 'cloud used' : anyUnknown ? 'source unknown' : 'inferred'}
               </Badge>
             )}
             <Button variant="ghost" size="sm" onClick={goLanding}>
@@ -268,20 +486,38 @@ export default function HybridPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-6 space-y-6">
+      <main className="mx-auto max-w-6xl space-y-6 px-4 py-6">
         {/* ── 1. environment / onboarding ── */}
         <section className="rounded-xl border border-border bg-card p-4 space-y-3">
-          <h2 className="flex items-center gap-2 text-sm font-semibold">
-            <Info className="h-4 w-4" /> Environment
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <Info className="h-4 w-4" /> Environment
+            </h2>
+            <Button size="sm" variant="outline" onClick={selfTestRun} disabled={selfTestBusy || firebaseReady !== true}>
+              {selfTestBusy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Zap className="mr-1 h-4 w-4" />}
+              Live inference self-test
+            </Button>
+          </div>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
             <span className="inline-flex items-center gap-1.5">
               {firebaseReady === null ? <Loader2 className="h-4 w-4 animate-spin" /> : firebaseReady ? <CheckCircle2 className="h-4 w-4 text-emerald-500" /> : <XCircle className="h-4 w-4 text-red-500" />}
               Firebase config
             </span>
             <span className="inline-flex items-center gap-1.5">
-              {appCheckOk === null ? <Loader2 className="h-4 w-4 animate-spin" /> : appCheckOk ? <CheckCircle2 className="h-4 w-4 text-emerald-500" /> : <AlertTriangle className="h-4 w-4 text-amber-500" />}
-              App Check
+              {appCheckState.state === 'token-ok' ? (
+                <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+              ) : appCheckState.state === 'token-failed' ? (
+                <XCircle className="h-4 w-4 text-red-500" />
+              ) : appCheckState.state === 'initializing' ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 text-amber-500" />
+              )}
+              App Check:{' '}
+              {appCheckState.state === 'token-ok' && `token obtained (${appCheckState.provider})`}
+              {appCheckState.state === 'token-failed' && `token FAILED — ${appCheckState.reason.slice(0, 80)}`}
+              {appCheckState.state === 'initializing' && 'exchanging token…'}
+              {appCheckState.state === 'unconfigured' && 'not started'}
             </span>
             <span className="inline-flex items-center gap-1.5">
               {deviceStatus.state === 'available' ? <CheckCircle2 className="h-4 w-4 text-emerald-500" /> : deviceStatus.state === 'no-api' ? <XCircle className="h-4 w-4 text-red-500" /> : <AlertTriangle className="h-4 w-4 text-amber-500" />}
@@ -293,6 +529,18 @@ export default function HybridPage() {
               {deviceStatus.state === 'no-api' && 'Chrome 139+ with the Prompt API flag required'}
             </span>
           </div>
+          {selfTest && (
+            <div className={`rounded-lg border p-3 text-sm ${selfTest.ok ? 'border-emerald-500/40 bg-emerald-500/10' : 'border-red-500/40 bg-red-500/10'}`}>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={pathTone(selfTest.path as 'on_device' | 'in_cloud' | 'unknown')}>
+                  <PathIcon path={selfTest.path as 'on_device' | 'in_cloud' | 'unknown'} />
+                  {pathLabel(selfTest.path as 'on_device' | 'in_cloud' | 'unknown')}
+                </Badge>
+                <span className="text-muted-foreground">{selfTest.ms} ms</span>
+              </div>
+              <p className="mt-1">{selfTest.detail}</p>
+            </div>
+          )}
           {deviceStatus.state === 'downloadable' && (
             <div className="space-y-2">
               <Button size="sm" onClick={downloadModel} disabled={downloadProgress !== null}>
@@ -313,9 +561,102 @@ export default function HybridPage() {
           )}
         </section>
 
-        {/* ── 2. mode selector ── */}
+        {/* ── 2. brand kit ── */}
         <section className="rounded-xl border border-border bg-card p-4 space-y-3">
-          <h2 className="text-sm font-semibold">Inference mode</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <Palette className="h-4 w-4" /> Brand kit
+              {brand && (
+                <Badge tone="muted">
+                  <Lock className="h-3 w-3" /> stored in this browser only
+                </Badge>
+              )}
+            </h2>
+            <Button size="sm" variant="ghost" onClick={() => setBrandOpen((o) => !o)}>
+              {brandOpen ? 'Hide' : brand ? 'Edit' : 'Set up'}
+            </Button>
+          </div>
+          {!brandOpen && brand && (
+            <div className="flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+              {brand.name && <span className="font-medium text-foreground">{brand.name}</span>}
+              {brand.colors.map((c) => (
+                <span key={c} className="inline-flex items-center gap-1">
+                  <span className="inline-block h-3 w-3 rounded-sm border border-border" style={{ background: c }} />
+                  {c}
+                </span>
+              ))}
+              {brand.context && <span className="max-w-md truncate">{brand.context}</span>}
+            </div>
+          )}
+          {!brandOpen && !brand && (
+            <p className="text-sm text-muted-foreground">
+              Optional: set colors, fonts and tone once — every generation in this workspace stays on-brand. Never uploaded; lives in localStorage.
+            </p>
+          )}
+          {brandOpen && (
+            <BrandKitEditor initial={brand ?? { name: '', colors: [], headingFont: '', bodyFont: '', context: '' }} onSave={saveBrand} onCancel={() => setBrandOpen(false)} />
+          )}
+        </section>
+
+        {/* ── 3. create ── */}
+        <section className="rounded-xl border border-border bg-card p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">Create</h2>
+            <div className="flex rounded-lg border border-border p-0.5 text-xs">
+              <button
+                onClick={() => setScope('single')}
+                className={`rounded-md px-3 py-1.5 ${scope === 'single' ? 'bg-violet-500/15 font-medium text-violet-700 dark:text-violet-300' : 'text-muted-foreground'}`}
+              >
+                Single poster
+              </button>
+              <button
+                onClick={() => setScope('campaign')}
+                className={`rounded-md px-3 py-1.5 ${scope === 'campaign' ? 'bg-violet-500/15 font-medium text-violet-700 dark:text-violet-300' : 'text-muted-foreground'}`}
+              >
+                Campaign
+              </button>
+            </div>
+          </div>
+
+          {scope === 'campaign' && (
+            <div className="flex flex-wrap gap-2">
+              {CAMPAIGN_FORMATS.map((f) => {
+                const on = formats.includes(f.id)
+                return (
+                  <button
+                    key={f.id}
+                    onClick={() => setFormats((prev) => (on ? prev.filter((x) => x !== f.id) : [...prev, f.id]))}
+                    className={`rounded-full border px-3 py-1 text-xs ${on ? 'border-violet-500 bg-violet-500/10 font-medium' : 'border-border text-muted-foreground'}`}
+                  >
+                    {f.label} · {f.width}×{f.height}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Input
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && generate()}
+              placeholder={'e.g. Launch poster for "Canvix Hybrid" — headline "Create Anywhere", warm palette, 1080x1350'}
+              disabled={busy}
+            />
+            <div className="flex gap-2">
+              <Button onClick={generate} disabled={busy || !prompt.trim() || !!modeBlocked || firebaseReady !== true}>
+                {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Sparkles className="mr-1 h-4 w-4" />}
+                {scope === 'campaign' ? 'Generate campaign' : 'Generate'}
+              </Button>
+              {busy && (
+                <Button variant="outline" onClick={() => abortRef.current?.abort()}>
+                  Stop
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {/* mode selector */}
           <div className="grid gap-3 sm:grid-cols-3">
             {([
               { id: 'auto', icon: RefreshCw, title: 'Auto', desc: 'On-device first, cloud fallback. Best experience.' },
@@ -334,38 +675,12 @@ export default function HybridPage() {
               </button>
             ))}
           </div>
-          {modeBlocked && (
-            <p className="text-xs text-amber-600 dark:text-amber-400">{modeBlocked}</p>
-          )}
-        </section>
-
-        {/* ── 3. poster generation ── */}
-        <section className="rounded-xl border border-border bg-card p-4 space-y-3">
-          <h2 className="text-sm font-semibold">Generate a poster</h2>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <Input
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && generate()}
-              placeholder={'e.g. Launch poster for "Canvix Hybrid" — headline "Create Anywhere", warm palette, 1080x1350'}
-              disabled={busy}
-            />
-            <div className="flex gap-2">
-              <Button onClick={generate} disabled={busy || !prompt.trim() || !!modeBlocked || firebaseReady !== true}>
-                {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Sparkles className="mr-1 h-4 w-4" />}
-                Generate
-              </Button>
-              {busy && (
-                <Button variant="outline" onClick={() => abortRef.current?.abort()}>
-                  Stop
-                </Button>
-              )}
-            </div>
-          </div>
+          {modeBlocked && <p className="text-xs text-amber-600 dark:text-amber-400">{modeBlocked}</p>}
 
           {busy && (
             <p className="text-sm text-muted-foreground">
-              Extracting brief → planning (hybrid AI) → compiling → deterministic checks…
+              Extracting brief → planning (hybrid AI) → compiling → deterministic checks
+              {scope === 'campaign' ? ' → per format…' : ' → visual review…'}
             </p>
           )}
           {error && (
@@ -377,19 +692,51 @@ export default function HybridPage() {
           {/* preview + validation report */}
           {previewSvg && (
             <div className="grid gap-4 lg:grid-cols-2">
-              <div className="overflow-hidden rounded-lg border border-border bg-muted/40">
-                <div
-                  className="mx-auto w-full max-w-md [&>svg]:h-auto [&>svg]:w-full"
-                  dangerouslySetInnerHTML={{ __html: previewSvg }}
-                />
+              <div className="space-y-3">
+                <div className="overflow-hidden rounded-lg border border-border bg-muted/40">
+                  <div
+                    className="mx-auto w-full max-w-md [&>svg]:h-auto [&>svg]:w-full"
+                    dangerouslySetInnerHTML={{ __html: previewSvg }}
+                  />
+                </div>
+                {scope === 'single' && (
+                  <Button onClick={() => run?.pages?.length && openInEditor(run.pages, 'Hybrid poster')} disabled={!run?.pages?.length}>
+                    <Pencil className="mr-1 h-4 w-4" /> Open in full editor — fully editable
+                  </Button>
+                )}
+                {scope === 'campaign' && campaign && (
+                  <div className="space-y-2">
+                    {campaign.map((r) => (
+                      <div key={r.format.id} className="flex items-center justify-between gap-2 text-sm">
+                        <span className="inline-flex items-center gap-2">
+                          {r.run ? <CheckCircle2 className="h-4 w-4 text-emerald-500" /> : <XCircle className="h-4 w-4 text-red-500" />}
+                          {r.format.label}
+                          {r.run?.pages?.length ? (
+                            <Badge tone={pathTone(r.events.find((e) => e.path !== 'unknown')?.path ?? 'unknown')}>
+                              {pathLabel(r.events.find((e) => e.path !== 'unknown')?.path ?? 'unknown')}
+                            </Badge>
+                          ) : null}
+                        </span>
+                        {r.run?.pages?.length ? (
+                          <Button size="sm" variant="outline" onClick={() => openInEditor(r.run!.pages!, `Campaign — ${r.format.label}`)}>
+                            Open
+                          </Button>
+                        ) : (
+                          <span className="text-xs text-red-500">{r.error ?? 'failed checks'}</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
                   {events.map((e, i) => (
-                    <Badge key={i} tone={e.path === 'on_device' ? 'local' : 'cloud'}>
+                    <Badge key={i} tone={pathTone(e.path)}>
                       <PathIcon path={e.path} />
-                      {e.op} · {e.path === 'on_device' ? 'device' : 'cloud'}
+                      {e.op} · {pathLabel(e.path)}
                       {e.ok ? '' : ' · failed'}
+                      {e.ms ? ` · ${e.ms} ms` : ''}
                     </Badge>
                   ))}
                 </div>
@@ -422,15 +769,110 @@ export default function HybridPage() {
                     )}
                   </div>
                 )}
-                <Button onClick={openInEditor} disabled={!run?.pages?.length}>
-                  <Pencil className="mr-1 h-4 w-4" /> Open in full editor — fully editable
-                </Button>
+                {stages.length > 0 && (
+                  <details className="rounded-lg border border-border bg-muted/30 p-3 text-xs">
+                    <summary className="cursor-pointer font-medium">Run report ({stages.length} stages)</summary>
+                    <ul className="mt-2 space-y-1 text-muted-foreground">
+                      {stages.map((s, i) => (
+                        <li key={i}>{s}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
               </div>
             </div>
           )}
         </section>
 
-        {/* ── 4. text tools ── */}
+        {/* ── 4. progressive refinement ── */}
+        {run?.pages?.length && mode !== 'cloud-only' && (
+          <section className="rounded-xl border border-border bg-card p-4 space-y-3">
+            <h2 className="text-sm font-semibold">Refine with cloud AI</h2>
+            <p className="text-sm text-muted-foreground">
+              Your design was planned {allLocal ? 'on this device' : 'with cloud help'}. Optionally re-plan it with the
+              stronger cloud model — the original is preserved for comparison. Nothing is sent until you opt in below.
+            </p>
+            <label className="flex items-start gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={cloudConsent}
+                onChange={(e) => setCloudConsent(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                I consent to sending this brief (including brand context) to the cloud model via Firebase AI Logic.
+              </span>
+            </label>
+            <Button onClick={refine} disabled={!cloudConsent || refineBusy}>
+              {refineBusy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Cloud className="mr-1 h-4 w-4" />}
+              Refine with cloud
+            </Button>
+            {refinedSvg && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-muted-foreground">Original</p>
+                  <div className="overflow-hidden rounded-lg border border-border bg-muted/40">
+                    <div className="[&>svg]:h-auto [&>svg]:w-full" dangerouslySetInnerHTML={{ __html: previewSvg ?? '' }} />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-muted-foreground">Cloud-refined</p>
+                  <div className="overflow-hidden rounded-lg border border-border bg-muted/40">
+                    <div className="[&>svg]:h-auto [&>svg]:w-full" dangerouslySetInnerHTML={{ __html: refinedSvg }} />
+                  </div>
+                  {refinedRun?.pages?.length && (
+                    <Button size="sm" onClick={() => openInEditor(refinedRun.pages!, 'Cloud-refined poster')}>
+                      <Pencil className="mr-1 h-4 w-4" /> Open refined in editor
+                    </Button>
+                  )}
+                </div>
+                {refinedRun && (
+                  <div className="sm:col-span-2 text-xs text-muted-foreground">
+                    Cloud-refined outcome: {refinedRun.outcome}
+                    {refinedRun.checks?.passed ? ' — all deterministic checks passed' : ` — checks: ${(refinedRun.checks?.failures ?? []).join('; ')}`}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ── 5. history ── */}
+        {history.length > 0 && (
+          <section className="rounded-xl border border-border bg-card p-4 space-y-3">
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <History className="h-4 w-4" /> History
+              <Badge tone="muted">
+                <Lock className="h-3 w-3" /> local only
+              </Badge>
+            </h2>
+            <div className="divide-y divide-border">
+              {history.map((h) => (
+                <div key={h.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                  <span className="inline-flex flex-wrap items-center gap-2">
+                    <span className="font-medium">{h.name}</span>
+                    <Badge tone={h.source === 'local-only' ? 'local' : h.source === 'cloud-only' ? 'cloud' : 'muted'}>
+                      {h.source}
+                    </Badge>
+                    <span className="text-xs text-muted-foreground">
+                      {new Date(h.createdAt).toLocaleString()} · {h.outcome}
+                    </span>
+                  </span>
+                  <span className="flex gap-1">
+                    <Button size="sm" variant="outline" onClick={() => reopenHistory(h)}>
+                      Reopen
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => removeHistory(h.id)} aria-label="Delete">
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* ── 6. text tools ── */}
         <section className="rounded-xl border border-border bg-card p-4 space-y-3">
           <h2 className="text-sm font-semibold">On-the-fly text tools</h2>
           <div className="flex flex-col gap-2 sm:flex-row">
@@ -463,11 +905,11 @@ export default function HybridPage() {
             </div>
           </div>
           {toolOutput && (
-            <div className="rounded-lg border border-border bg-muted/40 p-3 space-y-2">
+            <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
               <div className="flex items-center gap-2">
-                <Badge tone={toolOutput.path === 'on_device' ? 'local' : 'cloud'}>
+                <Badge tone={pathTone(toolOutput.path)}>
                   {toolOutput.path ? <PathIcon path={toolOutput.path} /> : null}
-                  {toolOutput.path === 'on_device' ? 'ran on-device' : 'ran in cloud'}
+                  {toolOutput.path ? `ran ${pathLabel(toolOutput.path)}` : 'no source reported'}
                 </Badge>
                 <span className="text-xs text-muted-foreground">{toolOutput.kind}</span>
               </div>
@@ -486,14 +928,15 @@ export default function HybridPage() {
           )}
         </section>
 
-        {/* ── 5. offline ── */}
+        {/* ── 7. offline ── */}
         <section className="rounded-xl border border-border bg-card p-4 space-y-3">
           <h2 className="flex items-center gap-2 text-sm font-semibold">
             <WifiOff className="h-4 w-4" /> Offline
           </h2>
           <p className="text-sm text-muted-foreground">
-            Canvix&apos;s editor itself never needs the network. Start a blank canvas or a
-            deterministic template draft — both fully editable right now, AI or not.
+            Canvix&apos;s editor itself never needs the network. Start a blank canvas or a deterministic template
+            draft — both fully editable right now, AI or not. The editor code is pre-warmed, so it opens even if
+            the network drops.
           </p>
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" size="sm" onClick={editBlank}>
@@ -507,11 +950,101 @@ export default function HybridPage() {
 
         <footer className="pb-8 text-center text-xs text-muted-foreground">
           <p>
-            Canvix Hybrid — Google #BuildHybridAI 2026 entry. All AI inference on this page runs
-            through Firebase AI Logic (Gemini Nano on-device + Gemini cloud fallback).
+            Canvix Hybrid — Google #BuildHybridAI 2026 entry. All AI inference on this page runs through Firebase
+            AI Logic (Gemini Nano on-device + Gemini cloud fallback).
           </p>
         </footer>
       </main>
+    </div>
+  )
+}
+
+// ── brand kit editor (local sub-form) ─────────────────────────
+
+function BrandKitEditor({
+  initial,
+  onSave,
+  onCancel,
+}: {
+  initial: BrandKit
+  onSave: (kit: BrandKit) => void
+  onCancel: () => void
+}) {
+  const [name, setName] = useState(initial.name)
+  const [colors, setColors] = useState<string[]>(initial.colors.length ? initial.colors : ['', ''])
+  const [headingFont, setHeadingFont] = useState(initial.headingFont)
+  const [bodyFont, setBodyFont] = useState(initial.bodyFont)
+  const [context, setContext] = useState(initial.context)
+
+  const validColors = colors.filter((c) => /^#[0-9a-fA-F]{6}$/.test(c))
+  const valid = validColors.length <= 4
+
+  return (
+    <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className="space-y-1 text-sm">
+          <span className="text-muted-foreground">Brand name</span>
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Acme Café" />
+        </label>
+        <div className="space-y-1 text-sm">
+          <span className="text-muted-foreground">Brand colors (up to 4, #RRGGBB)</span>
+          <div className="flex flex-wrap gap-2">
+            {colors.map((c, i) => (
+              <Input
+                key={i}
+                value={c}
+                onChange={(e) => setColors((prev) => prev.map((x, j) => (j === i ? e.target.value : x)))}
+                placeholder="#RRGGBB"
+                className="w-32 font-mono text-xs"
+              />
+            ))}
+            {colors.length < 4 && (
+              <Button size="sm" variant="ghost" onClick={() => setColors((prev) => [...prev, ''])}>
+                + add
+              </Button>
+            )}
+          </div>
+        </div>
+        <label className="space-y-1 text-sm">
+          <span className="text-muted-foreground">Heading font (optional)</span>
+          <Input value={headingFont} onChange={(e) => setHeadingFont(e.target.value)} placeholder="Playfair Display" />
+        </label>
+        <label className="space-y-1 text-sm">
+          <span className="text-muted-foreground">Body font (optional)</span>
+          <Input value={bodyFont} onChange={(e) => setBodyFont(e.target.value)} placeholder="Inter" />
+        </label>
+      </div>
+      <label className="block space-y-1 text-sm">
+        <span className="text-muted-foreground">Tone / context (prepended to every brief)</span>
+        <textarea
+          value={context}
+          onChange={(e) => setContext(e.target.value)}
+          rows={2}
+          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+          placeholder="Warm neighborhood bakery, family-run since 1998, playful but not childish"
+        />
+      </label>
+      <div className="flex gap-2">
+        <Button
+          size="sm"
+          disabled={!valid}
+          onClick={() =>
+            onSave({
+              name: name.trim(),
+              colors: validColors,
+              headingFont: headingFont.trim(),
+              bodyFont: bodyFont.trim(),
+              context: context.trim(),
+            })
+          }
+        >
+          Save brand kit
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
+      {!valid && <p className="text-xs text-red-500">Colors must be #RRGGBB hex values.</p>}
     </div>
   )
 }

@@ -8,6 +8,7 @@ import { interactionMode } from '@/lib/editor-utils'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
+import { HYBRID_COMPETITION_BUILD } from '@/lib/hybrid/competition-flag'
 import { ExportDialog } from './ExportDialog'
 import { ResizeDialog } from './ResizeDialog'
 import { ShareDialog } from './ShareDialog'
@@ -98,12 +99,16 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
           <DropdownMenuItem className="gap-2" onClick={() => setResizeOpen(true)}>
             <Play size={15} /> Magic Resize
           </DropdownMenuItem>
-          <DropdownMenuItem className="gap-2" onClick={() => setMagicLayersOpen(true)}>
-            <Wand2 size={15} /> Magic Layers — edit a flat design
-          </DropdownMenuItem>
-          <DropdownMenuItem className="gap-2" onClick={() => setTranslateOpen(true)}>
-            <Languages size={15} /> Translate design…
-          </DropdownMenuItem>
+          {!HYBRID_COMPETITION_BUILD && (
+            <DropdownMenuItem className="gap-2" onClick={() => setMagicLayersOpen(true)}>
+              <Wand2 size={15} /> Magic Layers — edit a flat design
+            </DropdownMenuItem>
+          )}
+          {!HYBRID_COMPETITION_BUILD && (
+            <DropdownMenuItem className="gap-2" onClick={() => setTranslateOpen(true)}>
+              <Languages size={15} /> Translate design…
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem className="gap-2" onClick={toggleRulers}>
             <Ruler size={15} /> {showRulers ? 'Hide rulers' : 'Show rulers'}
             <span className="ml-auto text-[10px] text-white/40 font-semibold">⇧R</span>
@@ -131,10 +136,13 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {/* Magic Layers */}
-      <button className={cn(item, 'hidden sm:flex')} onClick={() => setMagicLayersOpen(true)} aria-label="Magic Layers">
-        <Wand2 size={13} className="text-white/80" /> Magic Layers
-      </button>
+      {/* Magic Layers (hidden in the competition build — hackathon
+          rules require Firebase AI Logic to be the only AI rail) */}
+      {!HYBRID_COMPETITION_BUILD && (
+        <button className={cn(item, 'hidden sm:flex')} onClick={() => setMagicLayersOpen(true)} aria-label="Magic Layers">
+          <Wand2 size={13} className="text-white/80" /> Magic Layers
+        </button>
+      )}
 
       {/* Magic Resize */}
       <button className={cn(item, 'hidden md:flex')} onClick={() => setResizeOpen(true)} aria-label="Magic Resize">

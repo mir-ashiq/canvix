@@ -39,6 +39,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
+import { HYBRID_COMPETITION_BUILD } from '@/lib/hybrid/competition-flag'
 
 export interface ProfileUser {
   id: string
@@ -325,7 +326,10 @@ export function ProfilePanel({ open, onOpenChange, user }: { open: boolean; onOp
           </div>
         </div>
 
-        {/* ── BYOK providers ── */}
+        {/* ── BYOK providers (hidden in the #BuildHybridAI competition
+            build — the rules require Firebase AI Logic as the only AI
+            rail; this configuration surface is not part of the entry) ── */}
+        {!HYBRID_COMPETITION_BUILD && (
         <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2 font-semibold text-[14px]">
@@ -486,6 +490,7 @@ export function ProfilePanel({ open, onOpenChange, user }: { open: boolean; onOp
             </div>
           )}
         </div>
+        )}
         {/* ── API keys (v0.24): the REST rail ── */}
         <div className="rounded-xl border border-white/10 bg-white/[0.03] p-4" data-testid="api-keys-card">
           <div className="flex items-center justify-between mb-3">

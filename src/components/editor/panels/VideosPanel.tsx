@@ -20,6 +20,7 @@ import { addStockVideo } from '../add-element'
 import { useStockVideo } from '@/hooks/use-stock-video'
 import { AIVideoCard } from './AIVideoCard'
 import { cn } from '@/lib/utils'
+import { HYBRID_COMPETITION_BUILD } from '@/lib/hybrid/competition-flag'
 import { toast } from '@/hooks/use-toast'
 
 /** normalized result — the /api/stock-video/search shape */
@@ -257,8 +258,9 @@ export function VideosPanel() {
       ) : (
         <div>
           {/* v0.19 (Wave 4): AI text-to-video — hides itself when the
-              server has no videoGeneration capability */}
-          <AIVideoCard />
+              server has no videoGeneration capability. Hidden in the
+              competition build (BYO-provider rail, not Firebase). */}
+          {!HYBRID_COMPETITION_BUILD && <AIVideoCard />}
           <div className="py-10 text-center">
             <Clapperboard size={26} className="mx-auto text-white/25 mb-3" />
             <p className="text-[13px] text-white/50 font-medium">Search free stock videos</p>

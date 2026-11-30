@@ -20,6 +20,7 @@ import { CHART_PALETTE, MAX_CHART_LABELS, MAX_CHART_SERIES, CHART_VALUE_LIMIT } 
 import { TEXT_EFFECTS } from '@/lib/types'
 import { beatSourceOf } from '@/lib/media/beat-detect'
 import { cn } from '@/lib/utils'
+import { HYBRID_COMPETITION_BUILD } from '@/lib/hybrid/competition-flag'
 import { getPluginSystemState, subscribePluginSystem } from '@/lib/plugins/renderer-cache'
 import { applyDesignAction } from '@/lib/design-actions'
 import { normalizeSpans } from '@/lib/rich-text'
@@ -442,16 +443,23 @@ export function ContextToolbar({ variant = 'topbar' }: { variant?: 'topbar' | 'm
           {/* v0.18 (Wave 3): shape masks */}
           <MaskPopover el={image} ids={ids} />
           <ImageAdjustPopover el={image} ids={ids} />
-          {/* v0.4 Canva AI image tools */}
-          <BgRemoverPopover el={image} />
-          <MagicEraserPopover el={image} />
-          <EnhanceButton el={image} />
+          {/* v0.4 Canva AI image tools — hidden in the competition
+              build (#BuildHybridAI): these run on the BYO-provider
+              rail (/api/ai/*), which the hackathon rules exclude.
+              Deterministic tools (crop, masks, adjust, auto-adjust,
+              filters) stay. */}
+          {!HYBRID_COMPETITION_BUILD && (
+            <>
+              <BgRemoverPopover el={image} />
+              <MagicEraserPopover el={image} />
+              <EnhanceButton el={image} />
+              <UpscaleButton el={image} />
+              <BrushEraserDialog el={image} />
+              <AltTextPopover el={image} />
+            </>
+          )}
           {/* v0.26: instant local auto-adjust (brightness/contrast/saturation) */}
           <AutoAdjustButton el={image} ids={ids} />
-          {/* v0.19 (Wave 4): local image power tools — any image, offline */}
-          <UpscaleButton el={image} />
-          <BrushEraserDialog el={image} />
-          <AltTextPopover el={image} />
           <Divider />
           <ImageFilterPopover el={image} ids={ids} />
           <ToolbarPopover trigger={(open) => (

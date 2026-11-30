@@ -37,7 +37,6 @@ export function readFirebaseConfig(): FirebasePublicConfig | null {
 }
 
 let appPromise: Promise<FirebaseApp> | null = null
-let appCheckPromise: Promise<void> | null = null
 
 type FirebaseApp = {
   name: string
@@ -64,51 +63,99 @@ async function getFirebaseApp(): Promise<FirebaseApp> {
  * Initialize App Check once, before the first AI request.
  *
  * Provider choice is automatic and honest:
- *   - localhost development → ReCaptchaEnterpriseProvider with the
- *     debug token (self.FIREBASE_APPCHECK_DEBUG_TOKEN), so local
- *     runs are usable without a registered domain;
+ *   - NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN set (any host,
+ *     including the competition deployment) → the debug provider
+ *     with THAT token — the hackathon rules explicitly allow debug
+ *     tokens in submissions, and this is how judges on an
+ *     unregistered-domain deployment can still pass attestation.
+ *   - localhost → debug provider with a throwaway token (Chrome
+ *     prints a fresh one to register in the console).
  *   - everywhere else → ReCaptchaEnterpriseProvider with the real
  *     site key from NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY.
  *
- * If no site key is configured, we DO NOT silently skip App Check:
+ * If no provider is configured, we DO NOT silently skip App Check:
  * the error surfaces to the UI (the hackathon requires App Check,
  * and a missing provider must be visible, not hidden).
  */
+export type AppCheckState =
+  | { state: 'unconfigured' } // no Firebase config at all
+  | { state: 'initializing' }
+  | { state: 'token-ok'; provider: 'debug' | 'recaptcha-enterprise' }
+  | { state: 'token-failed'; reason: string; provider: 'debug' | 'recaptcha-enterprise' }
+
+let appCheckPromise: Promise<void> | null = null
+let lastAppCheckState: AppCheckState = { state: 'unconfigured' }
+const appCheckListeners = new Set<(s: AppCheckState) => void>()
+
+export function getAppCheckState(): AppCheckState {
+  return lastAppCheckState
+}
+
+export function subscribeAppCheckState(fn: (s: AppCheckState) => void): () => void {
+  appCheckListeners.add(fn)
+  return () => appCheckListeners.delete(fn)
+}
+
+function setAppCheckState(s: AppCheckState) {
+  lastAppCheckState = s
+  for (const fn of appCheckListeners) fn(s)
+}
+
 export async function ensureAppCheck(): Promise<void> {
   if (!appCheckPromise) {
     appCheckPromise = (async () => {
       const app = await getFirebaseApp()
-      const [{ initializeAppCheck, ReCaptchaEnterpriseProvider }, { getToken }] = await Promise.all([
-        import('firebase/app-check'),
-        import('firebase/app-check'),
-      ])
+      setAppCheckState({ state: 'initializing' })
+      const { initializeAppCheck, ReCaptchaEnterpriseProvider, getToken } = await import('firebase/app-check')
       const isLocal =
         typeof window !== 'undefined' &&
         (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
       const siteKey = process.env.NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY
-      if (isLocal) {
-        // Debug provider path: the flag must be set BEFORE
-        // initializeAppCheck; Chrome prints a token to register at
-        // Firebase console → App Check → Apps → Manage debug tokens.
+      const debugToken = process.env.NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN
+      let provider: 'debug' | 'recaptcha-enterprise'
+      if (debugToken) {
+        // Explicit debug token: the deployment opts into the debug
+        // provider (rules allow it for hackathon submissions). Must
+        // be set BEFORE initializeAppCheck.
+        ;(window as unknown as Record<string, unknown>).FIREBASE_APPCHECK_DEBUG_TOKEN = debugToken
+        provider = 'debug'
+      } else if (isLocal) {
+        // Local development: debug provider with a throwaway token;
+        // Chrome prints a real token to register at Firebase
+        // console → App Check → Apps → Manage debug tokens.
         ;(window as unknown as Record<string, unknown>).FIREBASE_APPCHECK_DEBUG_TOKEN = true
+        provider = 'debug'
       } else if (!siteKey) {
         throw new Error(
-          'App Check is not configured: set NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY (reCAPTCHA Enterprise site key) for this domain. Canvix Hybrid requires App Check before any AI call — see docs/HYBRID.md.',
+          'App Check is not configured: set NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY (reCAPTCHA Enterprise site key) for this domain, or NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN to use the debug provider allowed for hackathon judging. Canvix Hybrid requires App Check before any AI call — see docs/HYBRID.md.',
         )
+      } else {
+        provider = 'recaptcha-enterprise'
       }
-      // The well-known reCAPTCHA test key is a placeholder in local
-      // debug mode (the debug flag swaps in the debug provider); on
-      // hosted deployments the real site key is required above.
+      // On hosted deployments the real site key is required above;
+      // the well-known reCAPTCHA test key below only ever runs in
+      // debug mode (the debug flag swaps in the debug provider).
       const appCheck = initializeAppCheck(app as never, {
         provider: new ReCaptchaEnterpriseProvider(
           siteKey ?? '6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI',
         ),
         isTokenAutoRefreshEnabled: true,
       })
-      // Warm the first token exchange; a failure here surfaces on
-      // the first AI request with a clear message rather than a
-      // mysterious network error mid-generation.
-      await getToken(appCheck, false).catch(() => undefined)
+      // Explicit token exchange: a failure sets a VISIBLE state —
+      // never swallowed. The first AI request surfaces the same
+      // error if it retries; the UI shows the exact reason.
+      try {
+        await getToken(appCheck, false)
+        setAppCheckState({ state: 'token-ok', provider })
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err)
+        setAppCheckState({ state: 'token-failed', reason, provider })
+        // Do not cache the failure as app-check-ok; surface it on
+        // the first AI request too (the throw propagates).
+        throw new Error(
+          `App Check attestation failed: ${reason}. ${provider === 'debug' ? 'Check that the debug token is registered in the Firebase console (App Check → Apps → Manage debug tokens).' : 'Check that the reCAPTCHA Enterprise site key matches this domain.'}`,
+        )
+      }
     })()
   }
   return appCheckPromise

@@ -88,7 +88,11 @@ const SHORTCUTS: [string, string][] = [
   ['Ctrl + mouse wheel', 'Zoom at cursor'],
 ]
 
-export default function Editor() {
+// warmupMount: the hybrid offline warm-up mounts this tree offscreen
+// with no design on purpose (chunk prefetch only). The no-design
+// redirect must not fire in that mount — it would hijack the whole
+// shell to the dashboard view and unmount the hybrid workspace.
+export default function Editor({ warmupMount = false }: { warmupMount?: boolean }) {
   const pendingDesign = useAppStore((s) => s.pendingDesign)
   const goDashboard = useAppStore((s) => s.goDashboard)
   const loadDesign = useEditorStore((s) => s.loadDesign)
@@ -130,8 +134,8 @@ export default function Editor() {
     loadedRef.current = true
     if (pendingDesign) {
       loadDesign(pendingDesign)
-    } else if (!designId) {
-      // no design to open → back home
+    } else if (!designId && !warmupMount) {
+      // no design to open → back home (never during a warmup mount)
       goDashboard()
     }
   }, [])

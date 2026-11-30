@@ -346,6 +346,191 @@ describe('safeFetch', () => {
     await expect(safeFetch('https://start.example.com/r', { transport })).rejects.toThrow(/resolves to private/)
     expect(transport).toHaveBeenCalledTimes(1) // connected to hop 1 only, never to loopback
   })
+
+  // ── v0.35 (issue #88): multi-record pins with address fallback ──
+  //
+  // The reported bug: a dual-stack image host listed AAAA before A;
+  // the guard pinned the first record (IPv6) and add_image failed
+  // with ECONNREFUSED on servers without outbound IPv6 — even though
+  // a working A record was next in the answer.
+
+  const refused = (code = 'ECONNREFUSED') =>
+    Object.assign(new Error(`connect ${code}`), { code })
+
+  it('ISSUE #88: AAAA-first answer on IPv4-only egress falls back to the A record', async () => {
+    // resolver order preserved: AAAA first, A second
+    lookupMock.mockResolvedValue([
+      { address: '2606:4700:4700::1111', family: 6 },
+      { address: '93.184.216.34', family: 4 },
+    ])
+    const transport = vi
+      .fn()
+      // first candidate (the IPv6 record) is a dead address
+      .mockRejectedValueOnce(refused())
+      .mockResolvedValueOnce(res(200, { 'content-type': 'image/png' }))
+    const out = await safeFetch('https://cdn.example.com/img.png', { transport })
+    expect(out.status).toBe(200)
+    expect(transport).toHaveBeenCalledTimes(2)
+    // every dialed address came from the validated record set, in order
+    expect(transport.mock.calls[0][1]).toBe('2606:4700:4700::1111')
+    expect(transport.mock.calls[0][2]).toBe(6)
+    expect(transport.mock.calls[1][1]).toBe('93.184.216.34')
+    expect(transport.mock.calls[1][2]).toBe(4)
+  })
+
+  it('still pins single-record hosts — no behavioural change for the common case', async () => {
+    lookupMock.mockResolvedValue([{ address: '93.184.216.34', family: 4 }])
+    const transport = vi.fn().mockResolvedValue(res(200))
+    await safeFetch('https://plain.example.com/x', { transport })
+    expect(transport).toHaveBeenCalledTimes(1)
+    expect(transport.mock.calls[0][1]).toBe('93.184.216.34')
+  })
+
+  it('falls back across multiple dead addresses (A → A → A) and surfaces the last error when all fail', async () => {
+    lookupMock.mockResolvedValue([
+      { address: '203.0.114.1', family: 4 },
+      { address: '203.0.114.2', family: 4 },
+      { address: '203.0.114.3', family: 4 },
+    ])
+    const transport = vi.fn().mockRejectedValue(refused('ECONNREFUSED'))
+    await expect(safeFetch('https://dead.example.com/x', { transport })).rejects.toThrow(/ECONNREFUSED/)
+    expect(transport).toHaveBeenCalledTimes(3) // every validated record tried
+  })
+
+  it('an IPv6-only host (AAAA only) still works — no fallback needed', async () => {
+    lookupMock.mockResolvedValue([{ address: '2606:4700:4700::1111', family: 6 }])
+    const transport = vi.fn().mockResolvedValue(res(200))
+    const out = await safeFetch('https://v6only.example.com/x', { transport })
+    expect(out.status).toBe(200)
+    expect(transport.mock.calls[0][1]).toBe('2606:4700:4700::1111')
+    expect(transport.mock.calls[0][2]).toBe(6)
+  })
+
+  it('NON-CONNECT failures are final — an HTTP 503 from the first address is never retried on the next record', async () => {
+    // fallback exists for DEAD ADDRESSES, not unhappy responses: retrying
+    // a live server's error on another record would double-load the
+    // origin and could bypass per-address rate limits.
+    lookupMock.mockResolvedValue([
+      { address: '203.0.114.1', family: 4 },
+      { address: '203.0.114.2', family: 4 },
+    ])
+    const transport = vi.fn().mockResolvedValue(res(503))
+    const out = await safeFetch('https://grumpy.example.com/x', { transport })
+    expect(out.status).toBe(503)
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
+
+  it('a TLS error against a live peer is final (no address fallback)', async () => {
+    lookupMock.mockResolvedValue([
+      { address: '203.0.114.1', family: 4 },
+      { address: '203.0.114.2', family: 4 },
+    ])
+    const transport = vi.fn().mockRejectedValue(new Error('unable to verify the first certificate'))
+    await expect(safeFetch('https://tls.example.com/x', { transport })).rejects.toThrow(/certificate/)
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
+
+  it('unrecognised error names are NOT treated as dead addresses (fail closed)', async () => {
+    lookupMock.mockResolvedValue([
+      { address: '203.0.114.1', family: 4 },
+      { address: '203.0.114.2', family: 4 },
+    ])
+    const transport = vi.fn().mockRejectedValue(new Error('some novel transport failure'))
+    await expect(safeFetch('https://odd.example.com/x', { transport })).rejects.toThrow(/novel/)
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
+
+  it('a caller abort wins over address fallback — no retry past AbortError', async () => {
+    lookupMock.mockResolvedValue([
+      { address: '203.0.114.1', family: 4 },
+      { address: '203.0.114.2', family: 4 },
+    ])
+    const ac = new AbortController()
+    const transport = vi.fn().mockImplementation(async () => {
+      ac.abort()
+      throw Object.assign(new Error('This operation was aborted'), { name: 'AbortError' })
+    })
+    await expect(
+      safeFetch('https://abort.example.com/x', { transport, signal: ac.signal })
+    ).rejects.toThrow(/aborted/i)
+    expect(transport).toHaveBeenCalledTimes(1)
+  })
+
+  it('fallback happens per REDIRECT HOP — hop 2 re-pins to its own validated records', async () => {
+    // hop 1: IPv4-only host; hop 2: dual-stack, first record dead
+    lookupMock.mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }])
+    lookupMock.mockResolvedValueOnce([
+      { address: '2606:4700:4700::2222', family: 6 },
+      { address: '198.35.16.7', family: 4 },
+    ])
+    const transport = vi
+      .fn()
+      .mockResolvedValueOnce(res(302, { location: 'https://mirror.example.net/real.png' }))
+      .mockRejectedValueOnce(refused('ENETUNREACH'))
+      .mockResolvedValueOnce(res(200))
+    const out = await safeFetch('https://cdn.example.com/img.png', { transport })
+    expect(out.status).toBe(200)
+    expect(transport).toHaveBeenCalledTimes(3)
+    // hop 2 dialed its own validated set: the dead v6 record first, then the A record
+    expect(transport.mock.calls[1][1]).toBe('2606:4700:4700::2222')
+    expect(transport.mock.calls[2][1]).toBe('198.35.16.7')
+  })
+
+  it('a name that resolves to a MIX of public and private records is still refused outright', async () => {
+    // fallback must never turn a rejected host into a reachable one:
+    // validation rejects the WHOLE record set before any dial.
+    lookupMock.mockResolvedValue([
+      { address: '2606:4700:4700::1111', family: 6 },
+      { address: '10.0.0.7', family: 4 },
+    ])
+    const transport = vi.fn()
+    await expect(safeFetch('https://mixed.example.com/x', { transport })).rejects.toThrow(
+      /resolves to private/
+    )
+    expect(transport).not.toHaveBeenCalled()
+  })
+
+  it('END-TO-END with the real pinnedFetch: dead v6 candidate → live v4 candidate completes the exchange', async () => {
+    // The issue-#88 scenario through the REAL node:http(s) transport:
+    // DNS (mocked) answers AAAA-first; the v6 candidate dials an
+    // unbound [::1] port (ECONNREFUSED — an IPv4-only server's
+    // fate), the v4 candidate reaches a live server.
+    lookupMock.mockResolvedValue([
+      { address: '2606:4700:4700::1443', family: 6 },
+      { address: '93.184.216.34', family: 4 },
+    ])
+    let sawHost: string | null = null
+    const server = createServer((req, res) => {
+      sawHost = req.headers.host ?? null
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end('ok-via-fallback')
+    })
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()))
+    const port = (server.address() as { port: number }).port
+    try {
+      const dialed: Array<{ ip: string; family: number }> = []
+      // safeFetch validates the mocked (public-looking) records; this
+      // transport maps each validated candidate onto the harness —
+      // the v6 one onto a dead loopback port, the v4 one onto the
+      // live server — then runs the REAL pinnedFetch underneath.
+      const transport: PinnedTransport = (url, ip, family, init) => {
+        dialed.push({ ip, family })
+        const dial = ip === '2606:4700:4700::1443' ? '::1' : '127.0.0.1'
+        return pinnedFetch(url, dial, family, init)
+      }
+      const out = await safeFetch(`http://dualstack.example.test:${port}/img.png`, { transport })
+      expect(out.status).toBe(200)
+      expect(await out.text()).toBe('ok-via-fallback')
+      expect(dialed).toEqual([
+        { ip: '2606:4700:4700::1443', family: 6 },
+        { ip: '93.184.216.34', family: 4 },
+      ])
+      // the Host header still carries the ORIGINAL hostname on the fallback dial
+      expect(sawHost).toBe(`dualstack.example.test:${port}`)
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()))
+    }
+  })
 })
 
 // ── pinnedFetch: the real transport, exercised end-to-end ─────

@@ -2,7 +2,6 @@
 
 import { BarChart3, QrCode, Smile, Shapes, Palette, Type, ImageIcon, Bot } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { HYBRID_COMPETITION_BUILD } from '@/lib/hybrid/competition-flag'
 
 /** ── Canvix app registry ─────────────────────────────────────
  *  Apps are self-contained panel modules. To add a new app:
@@ -45,20 +44,18 @@ export const CANVIX_APPS: CanvixApp[] = [
   // itself and runs the whole pipeline autonomously — map the
   // canvas (occupancy), plan the geometry into the free space,
   // build, check and fix overlap, verify against the brief, stop.
-  // (Hidden in the #BuildHybridAI competition build — it runs on
-  // the BYO-provider rail, not Firebase AI Logic.)
-  ...(HYBRID_COMPETITION_BUILD
-    ? []
-    : [
-        {
-          id: 'ai',
-          name: 'Canvix AI',
-          desc: 'One agent — describe what you want; it maps, plans, builds, checks and verifies by itself',
-          icon: Bot,
-          color: '#7630D7',
-          content: AssistantApp,
-        },
-      ]),
+  // (#BuildHybridAI: the Canvix AI agent runs IN THE BROWSER on
+  // Firebase AI Logic — Gemini Nano on-device, Gemini cloud, auto
+  // fallback — with App Check enforced. It is the competition's
+  // inference rail, so it is always registered.)
+  {
+    id: 'ai',
+    name: 'Canvix AI',
+    desc: 'One agent on Firebase AI Logic — maps, plans, builds, checks and verifies by itself',
+    icon: Bot,
+    color: '#7630D7',
+    content: AssistantApp,
+  },
   { id: 'charts', name: 'Charts', desc: 'Bar, line & donut charts as editable shapes', icon: BarChart3, color: '#7630D7', content: ChartsApp },
   { id: 'qr', name: 'QR generator', desc: 'Turn any link or text into a QR code', icon: QrCode, color: '#3B82F6', content: QRApp },
   { id: 'icons', name: 'Icons', desc: '562 offline icons + the Iconify universe online', icon: Shapes, color: '#02C0CC', content: IconsApp },

@@ -63,7 +63,7 @@ export type InferencePath = 'on_device' | 'in_cloud' | 'unknown'
 export type HybridMode = 'auto' | 'local-only' | 'cloud-only'
 
 /** Which logical operation produced a call (for reporting). */
-export type InferenceOp = 'plan' | 'revision' | 'critique' | 'rewrite' | 'translate' | 'plan-steps' | 'self-test'
+export type InferenceOp = 'plan' | 'revision' | 'critique' | 'rewrite' | 'translate' | 'plan-steps' | 'self-test' | 'agent-turn'
 
 /** Per-call record so the UI can display the truth. */
 export interface InferenceEvent {

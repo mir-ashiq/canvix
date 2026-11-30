@@ -25,7 +25,9 @@ import { getDesignProvenance } from '@/lib/design-provenance'
 import { db } from '@/lib/db'
 
 export const runtime = 'nodejs'
-export const maxDuration = 800
+// 300 = Vercel hobby plan ceiling. Cloudflare Workers ignores this
+// export (limits come from wrangler.jsonc), so the clamp is inert there.
+export const maxDuration = 300
 
 // ─────────────────────────────────────────────────────────────
 // POST /api/ai/agent — the design agent (v0.28).

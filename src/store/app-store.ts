@@ -4,7 +4,7 @@ import { create } from 'zustand'
 import type { DesignRecord } from '@/lib/types'
 import { designPath, replaceUrl } from '@/lib/design-url'
 
-export type AppView = 'landing' | 'dashboard' | 'editor'
+export type AppView = 'landing' | 'dashboard' | 'editor' | 'hybrid'
 
 interface AppStore {
   view: AppView
@@ -12,6 +12,7 @@ interface AppStore {
   pendingDesign: DesignRecord | null
   goLanding: () => void
   goDashboard: () => void
+  goHybrid: () => void
   openEditor: (design: DesignRecord) => void
 }
 
@@ -35,6 +36,15 @@ export const useAppStore = create<AppStore>((set) => ({
   goDashboard: () => {
     set({ view: 'dashboard' })
     replaceUrl('/')
+    window.scrollTo(0, 0)
+  },
+  // v0.35 hybrid (#BuildHybridAI): the competition surface is a
+  // client view inside the AppShell tree (NOT a standalone route —
+  // openEditor only mounts Editor.tsx inside this tree), reachable
+  // at /hybrid which simply sets this view.
+  goHybrid: () => {
+    set({ view: 'hybrid' })
+    replaceUrl('/hybrid')
     window.scrollTo(0, 0)
   },
   openEditor: (design) => {

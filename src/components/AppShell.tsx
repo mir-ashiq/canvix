@@ -20,6 +20,21 @@ const Editor = dynamic(() => import('@/components/editor/Editor'), {
   ),
 })
 
+// v0.35 hybrid (#BuildHybridAI): the competition surface. Dynamic for
+// the same reason as the editor — it pulls the Firebase SDK and the
+// heavy design-engine preview path; the landing page must not.
+const HybridPage = dynamic(() => import('@/components/hybrid/HybridPage'), {
+  ssr: false,
+  loading: () => (
+    <div className="flex h-screen w-full items-center justify-center">
+      <div className="flex flex-col items-center gap-4">
+        <div className="h-10 w-10 animate-spin rounded-full border-4 border-violet-500 border-t-transparent" />
+        <p className="text-sm font-medium text-muted-foreground">Loading Canvix Hybrid…</p>
+      </div>
+    </div>
+  ),
+})
+
 /**
  * v0.5: collaboration deep links — /design/<id> (canonical, v0.11.4) or the
  * legacy /?design=<id> / /?d=<id> query forms open the editor directly.
@@ -70,6 +85,15 @@ export function AppShell() {
       <ErrorBoundary label="editor">
         <Editor />
         <DevCrashProbe />
+      </ErrorBoundary>
+    )
+  }
+  // v0.35 hybrid (#BuildHybridAI): rendered inside this tree so
+  // openEditor() can mount the real editor directly from it.
+  if (view === 'hybrid') {
+    return (
+      <ErrorBoundary label="hybrid">
+        <HybridPage />
       </ErrorBoundary>
     )
   }

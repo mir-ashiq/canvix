@@ -15,6 +15,7 @@
     "db:migrate": "prisma migrate dev",
     "db:reset": "prisma migrate reset",
     "test": "vitest run",
+    "i18n:check": "node scripts/i18n-check.mjs",
     "test:watch": "vitest",
     "test:ui": "playwright test",
     "test:mcp": "bash scripts/mcp-e2e.sh",

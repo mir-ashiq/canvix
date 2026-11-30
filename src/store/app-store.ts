@@ -17,7 +17,10 @@ interface AppStore {
 }
 
 export const useAppStore = create<AppStore>((set) => ({
-  view: 'landing',
+  // v4 deployment: the COMPETITION build opens the Hybrid creative
+  // workspace at "/" — that IS the product for judges. The production
+  // Canvix build keeps its landing page (flag unset → unchanged).
+  view: process.env.NEXT_PUBLIC_HYBRID_COMPETITION === '1' ? 'hybrid' : 'landing',
   pendingDesign: null,
   // v0.11.4: the address bar follows the view — the editor lives at
   // /design/<id>, everything else resets to /. replaceState (not push)
@@ -29,7 +32,10 @@ export const useAppStore = create<AppStore>((set) => ({
   // must land before React commits the shorter view, or the browser
   // clamps a stale offset to the new page's max scroll.
   goLanding: () => {
-    set({ view: 'landing' })
+    // v4 deployment: in the competition build the hybrid workspace IS
+    // the landing surface — "back to home" lands there, not on the
+    // (hidden) production marketing page.
+    set({ view: process.env.NEXT_PUBLIC_HYBRID_COMPETITION === '1' ? 'hybrid' : 'landing' })
     replaceUrl('/')
     window.scrollTo(0, 0)
   },

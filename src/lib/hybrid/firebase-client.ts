@@ -12,19 +12,26 @@
 //     When absent, hybrid mode reports "unconfigured" and the UI
 //     shows setup instructions instead of silently faking success.
 //   - App Check is REQUIRED by the hackathon rules. Provider
-//     selection is HOST-SCOPED (v3 review fix #1):
-//       * localhost/127.0.0.1 → debug provider. The optional
-//         NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN is ONLY honored
-//         on localhost — it is never inlined into a public
-//         deployment's bundle semantics (a public host ignores it).
+//     selection is HOST-SCOPED (v4 review fix P0-3):
+//       * localhost/127.0.0.1 → debug provider. The registered
+//         debug token is supplied by the DEVELOPER PER BROWSER via
+//         localStorage('FIREBASE_APPCHECK_DEBUG_TOKEN') — NEVER via
+//         an env var, because Next.js inlines NEXT_PUBLIC_* values
+//         into the public bundle at BUILD time (a runtime
+//         localhost check cannot prevent that). Unset → throwaway
+//         token; Chrome prints a fresh one to register.
 //       * any other host → reCAPTCHA Enterprise with the site key
-//         from NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY. No site key
-//         → hard, visible error. Debug tokens are NEVER exposed on
-//         public deployments.
+//         from NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY (a public
+//         identifier, safe to embed). No site key → hard, visible
+//         error. Registered debug tokens can NEVER end up in a
+//         public bundle — the code does not read them from the
+//         build at all.
 //   - Recovery (v3 review fix #5): a REJECTED init/App-Check
-//     promise is never cached — the next call retries from scratch,
-//     so one transient network failure cannot brick the session
-//     until reload. Only SUCCESS is memoized.
+//     promise is never cached — the next call retries, so one
+//     transient network failure cannot brick the session until
+//     reload. Only SUCCESS is memoized, and the App Check INSTANCE
+//     is kept so a retry re-exchanges the token instead of
+//     double-initializing (the SDK rejects a second registration).
 //   - Device rails (v3 review fix #4): getDeviceRails() initializes
 //     ONLY the on-device path (firebase app + getAI + hybrid model
 //     in ONLY_ON_DEVICE mode). It performs NO App Check exchange
@@ -92,15 +99,18 @@ async function getFirebaseApp(): Promise<FirebaseApp> {
 /**
  * Initialize App Check once, before the first cloud AI request.
  *
- * Provider choice is HOST-SCOPED and honest (fix #1):
- *   - localhost → debug provider; honors the optional
- *     NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN when set (the token
- *     must be registered in the Firebase console), else a throwaway
- *     flag (Chrome prints a fresh token to register).
+ * Provider choice is HOST-SCOPED and honest (v4 fix P0-3):
+ *   - localhost → debug provider; the registered token comes from
+ *     localStorage('FIREBASE_APPCHECK_DEBUG_TOKEN') — developer-
+ *     pasted per browser, never read from the build (NEXT_PUBLIC_*
+ *     env vars are inlined into the public bundle at BUILD time;
+ *     a runtime host check cannot prevent that embedding, so the
+ *     env var is not read at all). Unset → throwaway flag; Chrome
+ *     prints a fresh token to register.
  *   - non-localhost → ReCaptchaEnterpriseProvider with
- *     NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY. Missing key = visible
- *     error. The debug-token env var is IGNORED on public hosts —
- *     registered debug tokens must never ship in a public bundle.
+ *     NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY (a public identifier).
+ *     Missing key = visible error. A registered debug token cannot
+ *     ship in a public bundle because the code never reads one.
  *
  * If no provider is configured, we DO NOT silently skip App Check:
  * the error surfaces to the UI (the hackathon requires App Check,
@@ -130,6 +140,32 @@ function setAppCheckState(s: AppCheckState) {
   for (const fn of appCheckListeners) fn(s)
 }
 
+/**
+ * The registered debug token for LOCAL development, set by the
+ * developer in the BROWSER (localStorage), never by the build.
+ *
+ * v4 review fix (P0-3): the token used to be read from
+ * NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN — but Next.js inlines
+ * every NEXT_PUBLIC_* value into the public JavaScript bundle at
+ * BUILD time, so the runtime localhost check could never prevent a
+ * registered token from shipping inside the production bundle. The
+ * env var is gone entirely now: a developer pastes their token once
+ * per browser at
+ *
+ *   localStorage.setItem('FIREBASE_APPCHECK_DEBUG_TOKEN', '<uuid>')
+ *
+ * (or leaves it unset and lets Chrome print a throwaway token to
+ * register), and public deployments require the reCAPTCHA Enterprise
+ * site key (NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY — a public
+ * identifier by design, safe to embed).
+ */
+const APPCHECK_DEBUG_TOKEN_KEY = 'FIREBASE_APPCHECK_DEBUG_TOKEN'
+
+/** The App Check instance — kept so a retry after a failed token
+ *  exchange reuses it instead of calling initializeAppCheck() twice
+ *  (the SDK throws on duplicate registration). */
+let appCheckInstance: unknown = null
+
 export async function ensureAppCheck(): Promise<void> {
   if (!appCheckPromise) {
     const attempt = (async () => {
@@ -138,14 +174,21 @@ export async function ensureAppCheck(): Promise<void> {
       const { initializeAppCheck, ReCaptchaEnterpriseProvider, getToken } = await import('firebase/app-check')
       const local = isLocalHost()
       const siteKey = process.env.NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY
-      const debugToken = process.env.NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN
       let provider: 'debug' | 'recaptcha-enterprise'
       if (local) {
-        // Local development ONLY. The explicit token (if provided)
-        // must be registered at Firebase console → App Check → Apps
-        // → Manage debug tokens; otherwise a throwaway flag makes
-        // Chrome print a fresh token to register.
-        ;(window as unknown as Record<string, unknown>).FIREBASE_APPCHECK_DEBUG_TOKEN = debugToken || true
+        // Local development ONLY. The token comes from localStorage
+        // (developer-pasted, never build-inlined); when unset, the
+        // throwaway `true` makes Chrome print a fresh token to
+        // register at Firebase console → App Check → Manage debug
+        // tokens.
+        let debugToken: string | true = true
+        try {
+          const stored = window.localStorage.getItem(APPCHECK_DEBUG_TOKEN_KEY)
+          if (stored) debugToken = stored
+        } catch {
+          /* storage unavailable → throwaway token */
+        }
+        ;(window as unknown as Record<string, unknown>).FIREBASE_APPCHECK_DEBUG_TOKEN = debugToken
         provider = 'debug'
       } else if (!siteKey) {
         throw new Error(
@@ -154,17 +197,22 @@ export async function ensureAppCheck(): Promise<void> {
       } else {
         provider = 'recaptcha-enterprise'
       }
-      const appCheck = initializeAppCheck(app as never, {
-        provider: new ReCaptchaEnterpriseProvider(
-          local ? '6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI' : siteKey!,
-        ),
-        isTokenAutoRefreshEnabled: true,
-      })
+      // v4 fix: initialize ONCE per app instance; a retry after a
+      // failed token exchange reuses the registered instance (the
+      // SDK rejects a second initializeAppCheck for the same app).
+      if (!appCheckInstance) {
+        appCheckInstance = initializeAppCheck(app as never, {
+          provider: new ReCaptchaEnterpriseProvider(
+            local ? '6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI' : siteKey!,
+          ),
+          isTokenAutoRefreshEnabled: true,
+        })
+      }
       // Explicit token exchange: a failure sets a VISIBLE state —
       // never swallowed. fix #5: the failed promise is NOT cached;
-      // the next call retries the exchange.
+      // the next call retries the EXCHANGE against the kept instance.
       try {
-        await getToken(appCheck, false)
+        await getToken(appCheckInstance as never, false)
         setAppCheckState({ state: 'token-ok', provider })
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err)
@@ -263,17 +311,52 @@ export async function probeDeviceModel(): Promise<DeviceModelStatus> {
 
 /**
  * Download/prepare the on-device model. MUST be called from a user
- * gesture (a click) — the Prompt API enforces this. Reports honest
- * progress (0..1) while downloading; resolves immediately when the
- * model is already available. fix #4: runs on the DEVICE rails —
- * no App Check exchange, no network prerequisite; the download
- * works while offline.
+ * gesture (a click) — the Prompt API enforces this (Chrome's
+ * LanguageModel.create() throws without a recent activation, and the
+ * SDK's download() calls create()). Reports honest progress (0..1)
+ * while downloading; resolves immediately when the model is already
+ * available. fix #4: runs on the DEVICE rails — no App Check
+ * exchange, no cloud params, no network prerequisite beyond the
+ * model download itself.
+ *
+ * v4 fix (P0-2) — the model is constructed in ONLY_ON_DEVICE mode,
+ * exactly as the SDK's runtime source prescribes for a device-only
+ * download: initializeDeviceModel() then reports availability
+ * honestly (UNAVAILABLE → visible error instead of the silent
+ * no-op PREFER_ON_DEVICE performs). No inCloudParams is set: the
+ * device path never reads them (the SDK would only use them — and
+ * its own model-name default — for a CLOUD request, which this
+ * helper can never make).
  */
 export async function initializeDeviceModel(
   generativeModel: DeviceInitializable,
   onProgress?: (progress: number) => void,
 ): Promise<void> {
   await generativeModel.initializeDeviceModel(onProgress)
+}
+
+/** A generative model bound to the device rail (ONLY_ON_DEVICE). */
+export interface DeviceModel extends DeviceInitializable {
+  generateContent(request: unknown, options?: { signal?: AbortSignal }): Promise<unknown>
+}
+
+/**
+ * Build the device-rail generative model used for the Gemini Nano
+ * download AND all local-only inference. Only OnDeviceParams are
+ * provided; the ONLY_ON_DEVICE mode guarantees the request can never
+ * silently serve from the cloud (SDK: cloud fallback is impossible in
+ * this mode — an unavailable model throws).
+ */
+export async function getDeviceModel(onDeviceParams?: {
+  promptOptions?: unknown
+  createOptions?: unknown
+}): Promise<DeviceModel> {
+  const ai = await getDeviceRails()
+  const { getGenerativeModel, InferenceMode } = await import('firebase/ai')
+  return getGenerativeModel(ai as never, {
+    mode: InferenceMode.ONLY_ON_DEVICE,
+    ...(onDeviceParams ? { onDeviceParams: onDeviceParams as never } : {}),
+  }) as unknown as DeviceModel
 }
 
 export interface DeviceInitializable {

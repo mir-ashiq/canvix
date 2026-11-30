@@ -65,7 +65,7 @@ import {
   type CampaignFormat,
 } from '@/lib/hybrid/hybrid-service'
 import { readFirebaseConfig, probeDeviceModel, subscribeAppCheckState, type AppCheckState } from '@/lib/hybrid/hybrid-service'
-import { getHybridAI, getDeviceRails } from '@/lib/hybrid/firebase-client'
+import { getHybridAI, getDeviceRails, getDeviceModel } from '@/lib/hybrid/firebase-client'
 import type { DesignAgentRun } from '@/lib/design-agent/pipeline'
 
 // ── tiny local components ─────────────────────────────────────
@@ -118,6 +118,9 @@ export default function HybridPage() {
   const [downloadProgress, setDownloadProgress] = useState<number | null>(null)
   const [online, setOnline] = useState(true)
   const [mode, setMode] = useState<HybridMode>('auto')
+  // v4 P0-1: the mode that produced the CURRENT run — privacy follows
+  // the document, so openInEditor reads THIS, not the live selector.
+  const [generatedMode, setGeneratedMode] = useState<HybridMode>('auto')
 
   // ── brand kit ───────────────────────────────────────────────
   const [brand, setBrand] = useState<BrandKit | null>(null)
@@ -227,9 +230,14 @@ export default function HybridPage() {
     setDownloadProgress(0)
     setError(null)
     try {
-      const ai = await getDeviceRails()
-      const { getGenerativeModel, InferenceMode } = await import('firebase/ai')
-      const model = getGenerativeModel(ai as never, { mode: InferenceMode.PREFER_ON_DEVICE })
+      // v4 fix (P0-2): device-only model construction. The SDK's own
+      // runtime source: PREFER_ON_DEVICE makes initializeDeviceModel
+      // silently no-op when the model is unavailable; ONLY_ON_DEVICE
+      // reports honestly. No inCloudParams — the device path never
+      // reads them, and this helper can never make a cloud request.
+      // Everything stays inside the click handler so the Prompt API's
+      // user-gesture requirement holds through the awaits.
+      const model = await getDeviceModel()
       await model.initializeDeviceModel((p: number) => setDownloadProgress(Math.round(p * 100)))
       setDeviceStatus({ state: 'available' })
       setDownloadProgress(null)
@@ -242,12 +250,16 @@ export default function HybridPage() {
   }, [toast])
 
   // ── live self-test (judges' one-click proof) ────────────────
+  // v4 fix (P0-2): in local-only mode the self-test runs on the
+  // DEVICE rails — no getHybridAI(), no App Check exchange, strictly
+  // local inference. Auto/cloud modes keep the App Check-enforced
+  // cloud-capable session.
   const selfTestRun = useCallback(async () => {
     if (selfTestBusy) return
     setSelfTestBusy(true)
     setSelfTest(null)
     try {
-      const ai = await getHybridAI()
+      const ai = mode === 'local-only' ? await getDeviceRails() : await getHybridAI()
       const result = await runSelfTest({ ai, mode })
       setSelfTest(result)
     } catch (err) {
@@ -262,6 +274,7 @@ export default function HybridPage() {
   const generate = useCallback(async () => {
     const p = prompt.trim()
     if (!p || busy) return
+    setGeneratedMode(mode)
     setBusy(true)
     setError(null)
     setRun(null)
@@ -379,12 +392,17 @@ export default function HybridPage() {
       if (!pages?.length) return
       const page = pages[0]
       const rec = toDesignRecord(pages, name, page.width ?? 1080, page.height ?? 1080)
-      const isPrivate = opts?.isPrivate ?? (mode === 'local-only')
+      // v4 P0-1: privacy is a property of the DOCUMENT. The default is
+      // the mode THAT GENERATED IT (captured at generation time, not
+      // the selector's value at open time — switching the selector
+      // after generating locally must not deprivatize the design).
+      const isPrivate = opts?.isPrivate ?? (generatedMode === 'local-only')
       if (isPrivate) {
         // Private design: stays on this device. Opened with a local
         // id; autosave targets the IndexedDB mirror, never the
-        // server. Explicit consent (below) can later upload it.
-        openEditor({ ...rec, source: 'hybrid-private' } as never)
+        // server. Explicit consent ("Save to cloud" in the editor)
+        // can later upload it — with every local edit preserved.
+        openEditor({ ...rec, source: 'hybrid-private', privateLocal: true } as never)
         toast({
           title: 'Opened privately',
           description: 'This design stays on this device. Autosave keeps it in this browser only — use "Save to cloud" in the editor if you ever want a link.',
@@ -452,7 +470,9 @@ export default function HybridPage() {
       setToolOutput(null)
       setError(null)
       try {
-        const ai = await getHybridAI()
+        // v4 fix (P0-2): local-only text tools run on the device rails —
+        // no App Check exchange, no cloud session, strictly local.
+        const ai = mode === 'local-only' ? await getDeviceRails() : await getHybridAI()
         const opts = { ai, mode }
         const res =
           kind === 'rewrite'

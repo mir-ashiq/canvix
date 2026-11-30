@@ -126,7 +126,7 @@ export async function purge(designId: string): Promise<void> {
 
 export interface RestoreDecision {
   restore: boolean
-  reason: 'queue' | 'newer-doc' | 'none'
+  reason: 'queue' | 'newer-doc' | 'private-local' | 'none'
 }
 
 /**
@@ -148,6 +148,10 @@ export function decideRestore(
 ): RestoreDecision {
   if (queueLength > 0 && local) return { restore: true, reason: 'queue' }
   if (!local) return { restore: false, reason: 'none' }
+  // v4 P0-1: a PRIVATE document's mirror is always the truth — there
+  // is no server copy to arbitrate against (the id is hybrid-* and no
+  // row exists), so any local mirror wins immediately.
+  if (local.designId.startsWith('hybrid-')) return { restore: true, reason: 'private-local' }
   if (serverUpdatedAt) {
     const serverMs = Date.parse(serverUpdatedAt)
     if (Number.isFinite(serverMs) && local.savedAt - serverMs > 2_000) {

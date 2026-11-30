@@ -72,9 +72,11 @@ export interface HybridSession {
   mode: HybridMode
 }
 
-/** Create a hybrid session (Firebase init + App Check + AI handle). */
+/** Create a hybrid session (Firebase init + App Check + AI handle).
+ *  v4 fix (P0-2): local-only sessions ride the DEVICE rails — no App
+ *  Check exchange, no cloud capability at all. */
 export async function createSession(mode: HybridMode): Promise<HybridSession> {
-  const ai = await getHybridAI()
+  const ai = mode === 'local-only' ? await getDeviceRails() : await getHybridAI()
   return { ai, mode }
 }
 

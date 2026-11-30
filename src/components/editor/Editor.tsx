@@ -103,6 +103,7 @@ export default function Editor() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const selectedIds = useEditorStore((s) => s.selectedIds)
   const commentsOpen = useEditorStore((s) => s.commentsOpen)
+  const privateLocal = useEditorStore((s) => s.privateLocal)
   const animateOpen = useEditorStore((s) => s.animateOpen)
   const setAnimateOpen = useEditorStore((s) => s.setAnimateOpen)
 
@@ -172,6 +173,16 @@ export default function Editor() {
     async (withThumbnail: boolean) => {
       const state = useEditorStore.getState()
       if (!state.designId || state.saving || state.readOnly) return
+      // v4 P0-1: PRIVATE documents never hit the server autosave. A
+      // rejected PUT is still a transmission of the user's design
+      // content — privacy means the request is never made. The local
+      // IndexedDB mirror below is the store of truth; the explicit
+      // Save-to-cloud action (savePrivateToCloud) is the only door.
+      if (state.privateLocal) {
+        await persistOfflineDoc()
+        useEditorStore.getState().markSaved()
+        return
+      }
       state.markSaving()
       try {
         let thumbnail: string | null = null
@@ -255,7 +266,7 @@ export default function Editor() {
     return () => clearTimeout(t)
   }, [dirty, designId, version, persistOfflineDoc])
 
-  // save when leaving the editor
+  // save when leaving the editor (private docs persist locally only)
   useEffect(() => {
     return () => {
       const state = useEditorStore.getState()
@@ -531,8 +542,10 @@ export default function Editor() {
           <LeftRail vertical />
         </div>
 
-        {/* v0.5: comments panel — replaces the tool panel while open */}
-        {commentsOpen ? (
+        {/* v0.5: comments panel — replaces the tool panel while open.
+            * v4 P0-1: hidden for PRIVATE documents — comment reads AND
+            * writes are server round-trips keyed to the design. */}
+        {commentsOpen && !privateLocal ? (
           <aside
             className={
               isMobile

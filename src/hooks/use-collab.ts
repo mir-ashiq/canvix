@@ -31,6 +31,10 @@ export function useCollab(): void {
 
   useEffect(() => {
     if (!designId || typeof window === 'undefined') return
+    // v4 P0-1: PRIVATE documents never open a collab session — no SSE
+    // stream, no presence heartbeat, no op flush. Every one of those
+    // is a network request tied to this design id/content.
+    if (useEditorStore.getState().privateLocal) return
 
     const identity = getIdentity()
     const session = new CollabSession(designId, identity.id, identity.name, identity.color)

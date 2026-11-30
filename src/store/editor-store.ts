@@ -88,6 +88,11 @@ function emit(op: CollabOp) {
 
 interface EditorState {
   designId: string | null
+  /** v0.35 hybrid (v4 P0-1): a private local document (hybrid-* id or
+   *  flagged on load). True → no server autosave, no collab, no
+   *  comments, no content telemetry; IndexedDB is the store of truth
+   *  until an explicit Save-to-cloud promotes it. */
+  privateLocal: boolean
   designName: string
   width: number
   height: number
@@ -283,6 +288,15 @@ interface EditorState {
   setPanel: (p: PanelId) => void
   markSaving: () => void
   markSaved: () => void
+  /**
+   * v4 P0-1: explicit, consented promotion of a PRIVATE document to a
+   * server row. Creates the row from the CURRENT editor state (every
+   * local edit rides along), then swaps designId to the server id —
+   * autosave/collab resume normally afterwards. Returns the new id, or
+   * null when the server is unreachable (the doc stays private, edits
+   * preserved — promotion can be retried).
+   */
+  promoteToServer: () => Promise<string | null>
 }
 
 const clone = <T,>(v: T): T => (typeof structuredClone === 'function' ? structuredClone(v) : JSON.parse(JSON.stringify(v)))
@@ -310,6 +324,7 @@ const HISTORY_LIMIT = 60
 
 export const useEditorStore = create<EditorState>((set, get) => ({
   designId: null,
+  privateLocal: false,
   designName: 'Untitled design',
   width: 1080,
   height: 1080,
@@ -361,6 +376,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   loadDesign: (d) => {
     set({
       designId: d.id,
+      // v4 P0-1: privacy follows the DOCUMENT. A hybrid-* id or an
+      // explicitly flagged record is private no matter which inference
+      // mode the generator UI happens to be in now.
+      privateLocal: d.privateLocal === true || d.id.startsWith('hybrid-'),
       designName: d.name,
       width: d.width,
       height: d.height,
@@ -387,6 +406,24 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       aiBrief: d.aiProvenance?.brief ?? null,
       aiPendingProvenance: null,
     })
+    // v4 P0-1: PRIVATE documents mirror to IndexedDB at OPEN time —
+    // a refresh before the first edit must also recover (the dirty-
+    // triggered mirror only fires after a mutation).
+    if ((d.privateLocal === true || d.id.startsWith('hybrid-')) && typeof indexedDB !== 'undefined') {
+      const st = get()
+      void import('@/lib/collab/offline-store').then(({ putDoc }) =>
+        putDoc({
+          designId: st.designId!,
+          name: st.designName,
+          width: st.width,
+          height: st.height,
+          pages: st.pages,
+          baseUpdatedAt: st.baseUpdatedAt,
+          seq: 0,
+          savedAt: Date.now(),
+        }),
+      ).catch(() => undefined)
+    }
     // v0.10: seed the collab replay cursor from the server's current seq —
     // our freshly loaded document already contains every persisted edit,
     // so replaying older log events is pure staleness (the _m gates would
@@ -1391,6 +1428,60 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   markSaving: () => set({ saving: true }),
   markSaved: () => set({ saving: false, dirty: false, savedAt: Date.now() }),
+
+  promoteToServer: async () => {
+    const state = get()
+    if (!state.designId || !state.privateLocal) return null
+    set({ saving: true })
+    try {
+      const res = await fetch('/api/designs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: state.designName,
+          width: state.width,
+          height: state.height,
+          pages: state.pages,
+          source: 'hybrid',
+        }),
+      })
+      if (!res.ok) throw new Error('create failed')
+      const created = (await res.json()) as { id?: string }
+      if (!created.id) throw new Error('no id')
+      // swap the live editor onto the real row: same pages, real id,
+      // privacy off (this WAS the user's explicit consent), clean save
+      // state so the next autosave PUT targets a row that exists.
+      set({
+        designId: created.id,
+        privateLocal: false,
+        saving: false,
+        dirty: true, // first autosave persists baseUpdatedAt/seq bookkeeping
+        baseUpdatedAt: null,
+      })
+      // the local mirror moves to the new id so offline restore keeps
+      // working for the promoted document from now on
+      try {
+        const { putDoc, purge } = await import('@/lib/collab/offline-store')
+        await putDoc({
+          designId: created.id,
+          name: state.designName,
+          width: state.width,
+          height: state.height,
+          pages: state.pages,
+          baseUpdatedAt: null,
+          seq: 0,
+          savedAt: Date.now(),
+        })
+        await purge(state.designId)
+      } catch {
+        /* mirror migration is best-effort; the server row exists */
+      }
+      return created.id
+    } catch {
+      set({ saving: false })
+      return null
+    }
+  },
 }))
 
 // ── selectors ────────────────────────────────────────────────

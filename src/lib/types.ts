@@ -634,6 +634,16 @@ export interface DesignRecord extends DesignSnapshot {
     verifiedAt?: string
     updatedAt?: string
   } | null
+  /**
+   * v0.35 hybrid (#BuildHybridAI v4 P0-1): this document is PRIVATE —
+   * generated on-device or opened from the offline draft, never
+   * persisted server-side. The editor must not autosave (PUT), open
+   * collab sessions, post comments, or send content-bearing telemetry
+   * for it; it persists in IndexedDB instead, and an explicit
+   * Save-to-cloud action can promote it (preserving edits). The flag
+   * rides the DOCUMENT, so it survives inference-selector changes.
+   */
+  privateLocal?: boolean
 }
 
 export interface TemplateRecord extends DesignSnapshot {

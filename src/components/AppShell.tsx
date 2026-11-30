@@ -45,6 +45,38 @@ function DeepLinkHandler() {
       const designId = readDesignIdFromLocation()
       if (!designId) return
       const openEditor = useAppStore.getState().openEditor
+      // v4 P0-1: private hybrid-* documents are recovered from the
+      // local IndexedDB mirror, NEVER from the server (there is no
+      // server row; asking would 404 and, worse, is a request keyed
+      // to the private design). This is what makes "refresh keeps my
+      // local design" true for private documents.
+      if (designId.startsWith('hybrid-')) {
+        void import('@/lib/collab/offline-store')
+          .then(({ getDoc }) => getDoc(designId))
+          .then((doc) => {
+            if (doc && doc.pages?.length) {
+              openEditor({
+                id: doc.designId,
+                name: doc.name,
+                width: doc.width,
+                height: doc.height,
+                pages: doc.pages,
+                thumbnail: null,
+                source: 'hybrid-private',
+                createdAt: new Date(doc.savedAt).toISOString(),
+                updatedAt: new Date(doc.savedAt).toISOString(),
+                privateLocal: true,
+              })
+            } else if (isDesignPath()) {
+              replaceUrl('/')
+              useAppStore.getState().goLanding()
+            }
+          })
+          .catch(() => {
+            /* IndexedDB unavailable — stay on landing */
+          })
+        return
+      }
       void fetch(`/api/designs/${encodeURIComponent(designId)}`)
         .then((r) => (r.ok ? r.json() : null))
         .then((design) => {

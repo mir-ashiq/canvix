@@ -1,7 +1,8 @@
 'use client'
 
 import { useState } from 'react'
-import { Home, MessageCircle, Play, Presentation, Share2, ChevronDown, Undo2, Redo2, Download, Github, Cloud, Check, Loader2, Ruler, History, Languages, Wand2, Zap, MousePointer2, Brush, Eye, BookMarked } from 'lucide-react'
+import { useToast } from '@/hooks/use-toast'
+import { Home, MessageCircle, Play, Presentation, Share2, ChevronDown, Undo2, Redo2, Download, Github, Cloud, Check, Loader2, Ruler, History, Languages, Wand2, Zap, MousePointer2, Brush, Eye, BookMarked, Lock, CloudUpload } from 'lucide-react'
 import { useAppStore } from '@/store/app-store'
 import { useEditorStore } from '@/store/editor-store'
 import { interactionMode } from '@/lib/editor-utils'
@@ -24,6 +25,7 @@ import { ContextToolbar } from './PropertiesBar'
 /** Canva-2026 editor topbar: 56px cyan→purple gradient, white text, File/Resize/Editing left, Preview/Share right. */
 export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; onShortcuts: () => void }) {
   const goDashboard = useAppStore((s) => s.goDashboard)
+  const { toast } = useToast()
   const name = useEditorStore((s) => s.designName)
   const rename = useEditorStore((s) => s.rename)
   const undo = useEditorStore((s) => s.undo)
@@ -33,6 +35,23 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
   const dirty = useEditorStore((s) => s.dirty)
   const saving = useEditorStore((s) => s.saving)
   const savedAt = useEditorStore((s) => s.savedAt)
+  // v4 P0-1: private-document status + the explicit Save-to-cloud door
+  const privateLocal = useEditorStore((s) => s.privateLocal)
+  const [promoting, setPromoting] = useState(false)
+  const savePrivateToCloud = async () => {
+    setPromoting(true)
+    try {
+      const id = await useEditorStore.getState().promoteToServer()
+      if (id) {
+        window.history.replaceState(null, '', `/design/${encodeURIComponent(id)}`)
+        toast({ title: 'Saved to your workspace', description: 'This design now has a permanent link and autosaves.' })
+      } else {
+        toast({ title: 'Could not reach the server', description: 'The design stays private on this device — your edits are preserved. Try again when online.', variant: 'destructive' })
+      }
+    } finally {
+      setPromoting(false)
+    }
+  }
   const editingMode = useEditorStore((s) => s.editingMode)
   const setEditingMode = useEditorStore((s) => s.setEditingMode)
   // v0.11.6 (F3): the mode control also needs the active tool — both derive
@@ -185,7 +204,14 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
           placeholder="Untitled design"
         />
         <span className="hidden md:inline-flex items-center gap-1 text-xs text-white/85 shrink-0">
-          {saving ? (
+          {privateLocal ? (
+            // v4 P0-1: honest status for PRIVATE documents — nothing
+            // leaves the device; the only door to the cloud is the
+            // explicit consent button next to it.
+            <>
+              <Lock size={12} /> Private — saved on this device
+            </>
+          ) : saving ? (
             <>
               <Loader2 size={12} className="animate-spin" /> Saving…
             </>
@@ -199,6 +225,19 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
             </>
           ) : null}
         </span>
+        {privateLocal && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="hidden md:inline-flex h-6 px-2 text-xs text-white hover:bg-white/15 hover:text-white"
+            onClick={() => void savePrivateToCloud()}
+            disabled={promoting}
+            title="Upload this design to your workspace (explicit consent)"
+          >
+            {promoting ? <Loader2 size={12} className="animate-spin" /> : <CloudUpload size={12} />}
+            Save to cloud
+          </Button>
+        )}
       </div>
       </>
       )}

@@ -25,6 +25,9 @@ export function useComments(): void {
 
   const refetch = useCallback(async () => {
     if (!designId) return
+    // v4 P0-1: PRIVATE documents never fetch or post comments — the
+    // comments API is a server round-trip keyed to this design.
+    if (useEditorStore.getState().privateLocal) return
     try {
       const res = await fetch(`/api/designs/${encodeURIComponent(designId)}/comments`)
       if (!res.ok) return
@@ -66,11 +69,14 @@ export function useComments(): void {
       timer = setTimeout(() => refetchRef.current(), 250)
     }
     window.addEventListener('canvix:comments-changed', onChanged)
-    // light backup poll (works even when the collab stream is proxied away)
-    const poll = setInterval(() => refetchRef.current(), 15_000)
+    // light backup poll (works even when the collab stream is proxied
+    // away); skipped for private documents (v4 P0-1 — no requests at all)
+    const poll = useEditorStore.getState().privateLocal
+      ? null
+      : setInterval(() => refetchRef.current(), 15_000)
     return () => {
       window.removeEventListener('canvix:comments-changed', onChanged)
-      clearInterval(poll)
+      if (poll) clearInterval(poll)
       if (timer) clearTimeout(timer)
       if (designId) writeLastReadAt(designId, Date.now())
     }

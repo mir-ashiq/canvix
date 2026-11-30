@@ -405,10 +405,16 @@ export function AssistantApp({ onClose }: AppPanelProps) {
   useEffect(() => {
     void (async () => {
       try {
-        const { subscribeAppCheckState } = await import('@/lib/hybrid/firebase-client')
+        const { subscribeAppCheckState, ensureAppCheck, getAppCheckState } = await import(
+          '@/lib/hybrid/firebase-client'
+        )
         subscribeAppCheckState((st) => setAppCheckOk(st.state === 'token-ok'))
+        // actively verify: the exchange runs on mount so the badge
+        // shows the real state instead of waiting for the first call
+        setAppCheckOk(getAppCheckState().state === 'token-ok' ? true : null)
+        await ensureAppCheck()
       } catch {
-        setAppCheckOk(null)
+        setAppCheckOk(false)
       }
     })()
   }, [])

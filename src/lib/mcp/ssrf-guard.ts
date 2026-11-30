@@ -36,6 +36,21 @@
 //     vs Node is the theoretical rebinding window between the DoH
 //     answer and Cloudflare's internal resolution — accepted and
 //     documented for a runtime that cannot pin sockets.
+//
+// v0.35 (issue #88): the pin stopped taking only the FIRST DNS
+//   record. A dual-stack host whose resolver lists AAAA before A
+//   pinned an IPv6 address on servers with no outbound IPv6
+//   route, and add_image died with ECONNREFUSED even though a
+//   perfectly good A record was one position later in the answer.
+//   resolvePublicHost() now returns EVERY validated record and
+//   safeFetch() tries them in resolver order, falling back to the
+//   next candidate only when the connection could not be
+//   established (refused / unreachable / no route). Any address
+//   that answers — even with 4xx/5xx — is final: the fallback is
+//   for dead addresses, not unhappy responses. Security posture
+//   is unchanged: every candidate was range-checked before any
+//   socket is opened, and abort/caller signals are honoured
+//   immediately (no retry across them).
 // ─────────────────────────────────────────────────────────────
 
 import { isWorkersRuntime } from '@/lib/runtime'
@@ -261,20 +276,26 @@ async function resolveHost(h: string): Promise<Array<{ address: string; family: 
  * This also defeats decimal/octal/hex IP encodings (e.g. http://2130706433/)
  * because the resolver normalizes them before the range check.
  *
- * v0.9: returns the validated address the connection will be PINNED to
- * (Node — the transport honours the pin; workerd — best-effort, see
- * the file header).
+ * v0.9: returned the single validated address the connection was PINNED
+ * to. v0.35 (issue #88): returns EVERY validated address, in resolver
+ * order — the caller (safeFetch) pins each connection to one candidate
+ * from this set and falls back to the next only when the connection
+ * could not be established. Returning only the first record made every
+ * dual-stack host unusable on IPv4-only egress whenever the resolver
+ * happened to list AAAA first.
  */
-export async function resolvePublicHost(hostname: string): Promise<{ address: string; family: number }> {
+export async function resolvePublicHost(
+  hostname: string
+): Promise<Array<{ address: string; family: number }>> {
   const h = normalizeHost(hostname)
   const version = isIpLiteral(h)
   if (version === 4) {
     if (isPrivateV4(h)) throw new Error(`Blocked target ${h}: private/reserved IP address.`)
-    return { address: h, family: 4 }
+    return [{ address: h, family: 4 }]
   }
   if (version === 6) {
     if (isPrivateV6(h)) throw new Error(`Blocked target ${h}: private/reserved IP address.`)
-    return { address: h, family: 6 }
+    return [{ address: h, family: 6 }]
   }
   if (isBlockedHostname(h)) throw new Error(`Blocked hostname "${h}": internal-looking name.`)
   let addrs: Array<{ address: string; family: number }>
@@ -288,10 +309,10 @@ export async function resolvePublicHost(hostname: string): Promise<{ address: st
     const priv = family === 6 ? isPrivateV6(address) : isPrivateV4(address)
     if (priv) throw new Error(`Blocked target "${h}": resolves to private address ${address}.`)
   }
-  return addrs[0]
+  return addrs
 }
 
-/** Back-compat wrapper: validate without returning the pin. */
+/** Back-compat wrapper: validate without returning the pin set. */
 export async function assertPublicHost(hostname: string): Promise<void> {
   await resolvePublicHost(hostname)
 }
@@ -431,21 +452,81 @@ function defaultTransport(): PinnedTransport {
 }
 
 /**
+ * Transport-level failures that mean "this ADDRESS could not be
+ * connected to" — the case where trying the next validated DNS
+ * record can succeed (v0.35, issue #88: AAAA-first answers on
+ * IPv4-only egress). Everything else — a server that answered with
+ * an error, a TLS failure against a live peer, a caller abort, a
+ * mid-stream body failure — is final and never retried on another
+ * address. Fail-closed: an unrecognised error name is NOT
+ * treated as a dead address.
+ */
+const CONNECT_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EHOSTDOWN',
+  'ENETDOWN',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EAI_AGAIN',
+  'UND_ERR_CONNECT_TIMEOUT',
+])
+
+function isDeadAddressError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false
+  if (err.name === 'AbortError' || err.name === 'TimeoutError') return false
+  const code = (err as NodeJS.ErrnoException).code
+  if (typeof code === 'string' && CONNECT_ERROR_CODES.has(code)) return true
+  // Node ≥ 20 wraps the first connect failure; surface it too.
+  const cause = (err as { cause?: unknown }).cause
+  if (cause !== undefined && cause !== err) return isDeadAddressError(cause)
+  return false
+}
+
+/**
  * fetch() with SSRF-hardened, manually-followed redirects and a connection
  * pinned to the validated address (Node — see pinnedFetch; workerd — DoH
  * validation + public-only fetch). Every hop (initial URL included) passes
  * resolvePublicHost() BEFORE the connection is made. Non-http(s) redirect
  * targets are refused. Callers may pass an AbortSignal in options — it
  * spans the whole hop chain.
+ *
+ * v0.35 (issue #88): each hop connects to the validated DNS records in
+ * resolver order; if an address cannot be connected to (refused, no
+ * route, unreachable…), the next validated record is tried — the same
+ * behaviour curl and happy-eyeballs give a dual-stack host on IPv4-only
+ * egress. Any address that completes the connection — whatever HTTP
+ * status it returns — is the answer; fallback never happens after a
+ * response.
  */
 export async function safeFetch(url: string, options: SafeFetchOptions = {}): Promise<Response> {
   const { maxRedirects = MAX_REDIRECTS, transport = defaultTransport(), ...init } = options
   let current = parseHttpUrl(url)
 
   for (let hop = 0; ; hop++) {
-    const { address, family } = await resolvePublicHost(current.hostname)
+    const candidates = await resolvePublicHost(current.hostname)
 
-    const res = await transport(current, address, family, { ...init, redirect: 'manual' })
+    let res: Response | undefined
+    let lastErr: unknown
+    for (let i = 0; i < candidates.length; i++) {
+      const { address, family } = candidates[i]
+      try {
+        res = await transport(current, address, family, { ...init, redirect: 'manual' })
+        break
+      } catch (err) {
+        lastErr = err
+        // The caller's signal (or its own timeout) must abort the whole
+        // chain immediately — never "retry" past an abort.
+        if (init.signal?.aborted) throw err
+        // Only a dead address falls through to the next candidate; an
+        // address that answered (TLS failure, HTTP error, body failure)
+        // is final. The last candidate's error always propagates.
+        if (i === candidates.length - 1 || !isDeadAddressError(err)) throw err
+      }
+    }
+    if (!res) throw lastErr ?? new Error(`No validated address for ${current.hostname}.`)
 
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location')

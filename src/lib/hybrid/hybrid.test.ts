@@ -118,6 +118,11 @@ describe('firebaseDesignAgentModel — mode wiring', () => {
     responses.push({ text: '{"version":"v2"}', inferenceSource: 'in_cloud' })
     await model.plan({ brief: extractBrief('Poster "X"'), toolbox: 'test' })
     expect(calls[0].params.mode).toBe('prefer_on_device')
+    // Live-verified requirement (30 Nov 2026, project canvix-hybrid-7bfc4):
+    // hybrid params carry NO default model — the SDK throws AI/no-model
+    // against the real backend without an explicit inCloudParams.model.
+    expect(typeof calls[0].params.inCloudParams?.model).toBe('string')
+    expect((calls[0].params.inCloudParams?.model as string).length).toBeGreaterThan(0)
     expect(calls[0].params.inCloudParams?.generationConfig?.responseSchema).toBeDefined()
     expect(calls[0].params.onDeviceParams?.promptOptions?.responseConstraint).toBeDefined()
   })

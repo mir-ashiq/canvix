@@ -128,18 +128,32 @@ When the pipeline accepts a design, the hybrid surface rasterizes the **real com
 
 ## Verification status (evidence, not claims)
 
+**Live verification was performed on 30 Nov 2026** against the real Firebase project `canvix-hybrid-7bfc4` (Gemini Developer API free tier, App Check enforced, debug provider on localhost). Two real integration defects were found and fixed during this session (documented below the table) — exactly what live verification is for.
+
 | Item | Status | Evidence |
 | --- | --- | --- |
 | Unit suite (29 hybrid + 1901 total) | ✅ verified | CI run on this branch |
 | Typecheck / lint / build / lockfile-drift | ✅ verified | CI run on this branch |
 | Equal system instructions both paths | ✅ verified | `hybrid.test.ts` parity assertions |
 | 3-state inference-source reporting | ✅ verified | `hybrid.test.ts` (missing → unknown) |
-| App Check explicit token handling | ✅ verified (code paths) | `firebase-client.ts` + states; live token exchange needs a real Firebase project |
-| Live cloud inference | ⏳ **pending** | requires the Firebase project's env values (see below) |
-| Live on-device inference (Gemini Nano) | ⏳ **pending** | requires Chrome 139+ with the Prompt API flag and the model download |
-| Live automatic fallback | ⏳ **pending** | follows from the two above |
+| App Check explicit token handling | ✅ **live-verified** | console: "Basic – Enforced" for AI Logic; browser: `token obtained (debug)`; real token exchange against the project |
+| **Live cloud inference** | ✅ **live-verified** | Self-test: "The cloud model (Gemini via Firebase AI Logic) answered in 2069 ms" (real backend, model `gemini-3.5-flash-lite`) |
+| **Full pipeline on live cloud** | ✅ **live-verified** | Poster generated from prompt → `Outcome: passed` — exact texts, WCAG contrast, fit, overlap all machine-checked; 11 native editable elements |
+| **Editable hand-off** | ✅ **live-verified** | "Open in full editor" mounted the real editor (`/design/hybrid-*`) with the poster's texts/colors as native elements |
+| **Privacy mode (local-only) negative test** | ✅ **live-verified** | Without a device model, Local-only is blocked with an explicit message — no cloud fallback, no leak |
+| **Text tools (live cloud)** | ✅ **live-verified** | Rewrite returned real cloud copy; translation returned correct Korean, both with honest `ran cloud` badges |
+| **Campaign (multi-format)** | ✅ **live-verified** | IG post 1080×1080, IG story 1080×1920, web banner 1200×628 — all three generated, each with per-format `cloud` badge + Open button |
+| **Brand kit consistency** | ✅ **live-verified** | Brand browns (`#5C3A21`) appear in the generated campaign and in both the original and cloud-refined poster |
+| **Progressive cloud refinement** | ✅ **live-verified** | Consent checkbox gates the button; side-by-side Original / Cloud-refined; refined run `passed` all checks |
+| Live on-device inference (Gemini Nano) | ⏳ **pending** | requires a real Chrome 139+ desktop with the Prompt API flag and the model download (headless Chromium has no Prompt API) |
+| Live automatic fallback | ⏳ **partial** | The SDK's fallback wiring is verified by unit tests; the *live* device→cloud transition still needs the on-device run above |
 
-**Until the pending items are demonstrated on the deployed app, no claim of live inference is made anywhere in this repository or the submission text.** The self-test button exists precisely so this table can be filled with one-click evidence the moment the Firebase config lands.
+**Defects found and fixed by live verification (30 Nov 2026):**
+
+1. **`AI/no-model`**: hybrid `getGenerativeModel` params carry no default model — the first live call threw `Must provide a model name`. Fixed: explicit `DEFAULT_CLOUD_MODEL` (env-overridable via `NEXT_PUBLIC_HYBRID_CLOUD_MODEL`), with a unit test pinning the requirement.
+2. **Retired model**: `gemini-2.5-flash-lite` (the docs' documented default at writing time) returns `404 … no longer available to new users` — the API's own error directed to `gemini-3.5-flash-lite`, which now serves as the default.
+
+**What remains honestly unverified:** real on-device Gemini Nano inference and the live device→cloud automatic fallback. Both require Chrome desktop 139+ with the Prompt API flag on real hardware (headless CI Chromium cannot run them). The one-click self-test exists to produce that evidence the moment such a browser opens the deployed app.
 
 ## Known limitations (disclosed, not hidden)
 

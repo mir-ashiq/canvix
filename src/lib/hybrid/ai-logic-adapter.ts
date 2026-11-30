@@ -157,6 +157,14 @@ function recordSource(
 
 /** The single source of instruction parity: both paths get the
  *  identical system prompt through their native mechanism. */
+/** Cloud model (live-verified need: hybrid params carry NO default —
+ *  the SDK throws AI/no-model when inCloudParams.model is absent.
+ *  gemini-2.5-flash-lite is retired for new projects: the API's own
+ *  404 message directs to gemini-3.5-flash-lite. Override with
+ *  NEXT_PUBLIC_HYBRID_CLOUD_MODEL). */
+export const DEFAULT_CLOUD_MODEL =
+  process.env.NEXT_PUBLIC_HYBRID_CLOUD_MODEL || 'gemini-3.5-flash-lite'
+
 function hybridParams(
   InferenceMode: SdkInferenceMode,
   mode: HybridMode,
@@ -169,7 +177,7 @@ function hybridParams(
     // Cloud path: systemInstruction is a first-class ModelParams
     // field; schema rides generationConfig.responseSchema.
     inCloudParams: {
-      ...(cloudModel ? { model: cloudModel } : {}),
+      model: cloudModel || DEFAULT_CLOUD_MODEL,
       systemInstruction,
       generationConfig: {
         responseMimeType: 'application/json',

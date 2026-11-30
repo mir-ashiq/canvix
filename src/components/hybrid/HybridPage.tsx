@@ -41,7 +41,7 @@ import {
 import {
   generatePoster,
   generateCampaign,
-  refineWithCloud,
+  refineSpecWithCloud,
   deterministicDraft,
   blankPage,
   toDesignRecord,
@@ -65,7 +65,7 @@ import {
   type CampaignFormat,
 } from '@/lib/hybrid/hybrid-service'
 import { readFirebaseConfig, probeDeviceModel, subscribeAppCheckState, type AppCheckState } from '@/lib/hybrid/hybrid-service'
-import { getHybridAI } from '@/lib/hybrid/firebase-client'
+import { getHybridAI, getDeviceRails } from '@/lib/hybrid/firebase-client'
 import type { DesignAgentRun } from '@/lib/design-agent/pipeline'
 
 // ── tiny local components ─────────────────────────────────────
@@ -219,11 +219,15 @@ export default function HybridPage() {
   }, [])
 
   // ── device model download (user gesture required) ───────────
+  // v3 fix #4: the download runs on DEVICE rails — no Firebase
+  // cloud session, no App Check exchange, no network prerequisite.
+  // Gemini Nano can be downloaded while offline; App Check stays
+  // enforced on every later cloud call.
   const downloadModel = useCallback(async () => {
     setDownloadProgress(0)
     setError(null)
     try {
-      const ai = await getHybridAI()
+      const ai = await getDeviceRails()
       const { getGenerativeModel, InferenceMode } = await import('firebase/ai')
       const model = getGenerativeModel(ai as never, { mode: InferenceMode.PREFER_ON_DEVICE })
       await model.initializeDeviceModel((p: number) => setDownloadProgress(Math.round(p * 100)))
@@ -330,18 +334,24 @@ export default function HybridPage() {
   }, [prompt, busy, mode, scope, formats, effectivePrompt])
 
   // ── progressive cloud refinement (explicit consent) ─────────
+  // v3 fix #8: refinement revises the ORIGINAL DesignSpec through
+  // the pipeline's revision seam — same composition, improved; not
+  // a fresh generation from the same prompt.
   const refine = useCallback(async () => {
     if (!prompt.trim() || refineBusy || !cloudConsent) return
+    const originalSpec = run?.report?.spec
+    if (!originalSpec) return
     setRefineBusy(true)
     setError(null)
     try {
       const { createSvgRenderer } = await import('@/lib/hybrid/hybrid-service')
       const renderer = createSvgRenderer()
-      const result = await refineWithCloud({
+      const result = await refineSpecWithCloud({
         prompt: effectivePrompt,
         mode: 'cloud-only',
         renderer: renderer ?? undefined,
         signal: undefined,
+        originalSpec,
       })
       setRefinedRun(result.run)
       if (result.run.pages?.length) {
@@ -354,23 +364,57 @@ export default function HybridPage() {
     } finally {
       setRefineBusy(false)
     }
-  }, [prompt, refineBusy, cloudConsent, effectivePrompt])
+  }, [prompt, refineBusy, cloudConsent, effectivePrompt, run])
 
-  // ── open in the full editor (persisted when online) ─────────
+  // ── open in the full editor ─────────────────────────────────
+  // v3 fix #2: create the server row FIRST, then open the editor
+  // with the REAL id — the store, the URL and every autosave PUT
+  // target the persistent row (refresh keeps the design; no 500s
+  // against a hybrid-* temp id). v3 fix #3: local-only designs are
+  // NEVER uploaded without explicit consent — offline they open as
+  // a local-only working copy with autosave to IndexedDB, and the
+  // UI says so.
   const openInEditor = useCallback(
-    async (pages: import('@/lib/types').PageData[], name: string) => {
+    async (pages: import('@/lib/types').PageData[], name: string, opts?: { isPrivate?: boolean }) => {
       if (!pages?.length) return
       const page = pages[0]
       const rec = toDesignRecord(pages, name, page.width ?? 1080, page.height ?? 1080)
+      const isPrivate = opts?.isPrivate ?? (mode === 'local-only')
+      if (isPrivate) {
+        // Private design: stays on this device. Opened with a local
+        // id; autosave targets the IndexedDB mirror, never the
+        // server. Explicit consent (below) can later upload it.
+        openEditor({ ...rec, source: 'hybrid-private' } as never)
+        toast({
+          title: 'Opened privately',
+          description: 'This design stays on this device. Autosave keeps it in this browser only — use "Save to cloud" in the editor if you ever want a link.',
+        })
+        return
+      }
+      // Cloud/auto design (or explicit consent): persist first so
+      // the editor mounts on the REAL server id.
       openEditor(rec as never)
-      // Persist server-side so refresh/autosave work; on failure
-      // the in-memory design stays open and the editor says so.
       const id = await persistDesignServerSide(rec)
       if (id) {
+        // fix #2: swap the live editor state onto the server row.
+        const { useAppStore: appStore } = await import('@/store/app-store')
+        const { designPath } = await import('@/lib/design-url')
+        appStore.setState({
+          pendingDesign: { ...(appStore.getState().pendingDesign ?? rec), id } as never,
+        })
+        // remount the editor onto the persisted row
+        const design = appStore.getState().pendingDesign
+        if (design) appStore.getState().openEditor(design as never)
+        window.history.replaceState(null, '', designPath(id))
         toast({ title: 'Saved to your workspace', description: 'This design now has a permanent link and autosaves.' })
+      } else {
+        toast({
+          title: 'Opened locally',
+          description: 'Could not reach the server — the design is open and autosaves to this browser. It will not be online until you save it.',
+        })
       }
     },
-    [openEditor, toast],
+    [openEditor, toast, mode],
   )
 
   // ── offline / no-AI deterministic draft ─────────────────────
@@ -707,7 +751,7 @@ export default function HybridPage() {
                 {scope === 'campaign' && campaign && (
                   <div className="space-y-2">
                     {campaign.map((r) => (
-                      <div key={r.format.id} className="flex items-center justify-between gap-2 text-sm">
+                      <div key={r.format.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
                         <span className="inline-flex items-center gap-2">
                           {r.run ? <CheckCircle2 className="h-4 w-4 text-emerald-500" /> : <XCircle className="h-4 w-4 text-red-500" />}
                           {r.format.label}
@@ -716,6 +760,11 @@ export default function HybridPage() {
                               {pathLabel(r.events.find((e) => e.path !== 'unknown')?.path ?? 'unknown')}
                             </Badge>
                           ) : null}
+                          {r.consistency && (
+                            <Badge tone={r.consistency.passed ? 'local' : 'unknown'}>
+                              {r.consistency.passed ? 'consistent' : 'style drift'}
+                            </Badge>
+                          )}
                         </span>
                         {r.run?.pages?.length ? (
                           <Button size="sm" variant="outline" onClick={() => openInEditor(r.run!.pages!, `Campaign — ${r.format.label}`)}>
@@ -726,6 +775,14 @@ export default function HybridPage() {
                         )}
                       </div>
                     ))}
+                    {campaign.some((r) => r.consistency && !r.consistency.passed) && (
+                      <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-400">
+                        {campaign
+                          .filter((r) => r.consistency && !r.consistency.passed)
+                          .map((r) => `${r.format.label}: ${r.consistency!.issues.join('; ')}`)
+                          .join(' · ')}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -750,6 +807,11 @@ export default function HybridPage() {
                       )}
                       Outcome: {run.outcome}
                     </div>
+                    {run.pages?.[0] && (
+                      <p className="text-xs text-muted-foreground">
+                        Canvas: {run.pages[0].width ?? run.pages[0].width === 0 ? run.pages[0].width : '—'}×{run.pages[0].height ?? '—'} px
+                      </p>
+                    )}
                     {checks && (
                       <p className="text-muted-foreground">
                         {checks.passed
@@ -789,8 +851,9 @@ export default function HybridPage() {
           <section className="rounded-xl border border-border bg-card p-4 space-y-3">
             <h2 className="text-sm font-semibold">Refine with cloud AI</h2>
             <p className="text-sm text-muted-foreground">
-              Your design was planned {allLocal ? 'on this device' : 'with cloud help'}. Optionally re-plan it with the
-              stronger cloud model — the original is preserved for comparison. Nothing is sent until you opt in below.
+              Your design was planned {allLocal ? 'on this device' : 'with cloud help'}. Optionally refine THE SAME composition with the
+              stronger cloud model — the original spec is revised, not regenerated; the original is preserved for comparison. Nothing is
+              sent until you opt in below.
             </p>
             <label className="flex items-start gap-2 text-sm">
               <input
@@ -800,7 +863,8 @@ export default function HybridPage() {
                 className="mt-0.5"
               />
               <span>
-                I consent to sending this brief (including brand context) to the cloud model via Firebase AI Logic.
+                I consent to sending this design&apos;s brief, brand context and current specification to the cloud model via Firebase AI
+                Logic for refinement.
               </span>
             </label>
             <Button onClick={refine} disabled={!cloudConsent || refineBusy}>

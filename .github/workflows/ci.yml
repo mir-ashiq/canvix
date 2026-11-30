@@ -78,11 +78,16 @@ jobs:
       - name: Production build
         run: npm run build
 
-  # ── Browser suite: merges to main + manual dispatch ───────────────
+  # ── Browser suite: every push (branch or main) + manual dispatch ──
   e2e:
     name: e2e
     needs: lint-unit
-    if: github.event_name != 'pull_request'
+    # v3 review fix: branch pushes MUST run e2e too — the former
+    # `!= pull_request` condition left push-event runs on non-main
+    # branches reported as "skipped", which read as green. Now every
+    # push to any branch runs the full browser suite; only PR events
+    # (which duplicate the branch push) stay excluded.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     # The suite's own test time is ~15-17 min (95 specs, workers:1) on top
     # of npm ci + browser + ffmpeg + dev-server boot. The former 20-min cap
@@ -163,6 +168,15 @@ jobs:
       # 503s and hidden UI); this one proves the flag-on world.
       - name: Run Playwright plugins suite (CANVIX_PLUGINS=1)
         run: npx playwright test -c playwright.plugins.config.ts
+
+      # v3 (#BuildHybridAI): the competition-build acceptance suite —
+      # a third dev server with NEXT_PUBLIC_HYBRID_COMPETITION=1 on
+      # port 3200, tests/e2e-hybrid only. Verifies the judge-facing
+      # world: /hybrid honest paths, exact-canvas contract, the
+      # no-upload privacy default, and the 403 server-boundary guard
+      # on BYO-provider AI routes.
+      - name: Run Playwright hybrid-competition suite (NEXT_PUBLIC_HYBRID_COMPETITION=1)
+        run: npx playwright test -c playwright.hybrid.config.ts
 
       # v0.15 (R6): the stock-video acceptance suite — a second dev
       # server keyed to a LOCAL MOCK Pexels API (tests/stock-video/

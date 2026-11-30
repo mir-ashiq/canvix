@@ -145,6 +145,14 @@ When the pipeline accepts a design, the hybrid surface rasterizes the **real com
 | **Campaign (multi-format)** | ✅ **live-verified** | IG post 1080×1080, IG story 1080×1920, web banner 1200×628 — all three generated, each with per-format `cloud` badge + Open button |
 | **Brand kit consistency** | ✅ **live-verified** | Brand browns (`#5C3A21`) appear in the generated campaign and in both the original and cloud-refined poster |
 | **Progressive cloud refinement** | ✅ **live-verified** | Consent checkbox gates the button; side-by-side Original / Cloud-refined; refined run `passed` all checks |
+| **v3: refinement revises the original spec** | ✅ **live-verified** | Run report: `visual-revision (pass 1): revised spec accepted` — the original DesignSpec is revised (revision seam with priorSpec), not regenerated |
+| **v3: exact canvas contract** | ✅ **live-verified** | The live `1080x1350` request compiles to exactly **1080×1350** (`Canvas: 1080×1350 px` in the UI; server row `1080x1350`) — the 30 Nov morning defect (1080×1080) is fixed at brief→parse→compile layers, with unit + e2e regressions |
+| **v3: editor persistence (real server ID)** | ✅ **live-verified** | Open-in-editor created the server row first: URL `/design/cmx…`, rename → autosave → refresh → reopened with the rename intact (real Postgres round-trip) |
+| **v3: privacy — no silent upload** | ✅ **live-verified** | Local-only blocked without device model (no fallback); deterministic draft opened with **zero** `/api/designs` requests (fetch-instrumented) and a local `hybrid-*` URL |
+| **v3: campaign consistency** | ✅ **live-verified** | All formats earned the `consistent` badge (deterministic audit vs the master spec: palette seeds, typography, required texts) at exact per-format canvases |
+| **v3: server-boundary 403 guard** | ✅ **live-verified** | Competition build: `POST /api/ai/write` → 403 (curl + e2e spec); BYO-provider AI routes are refused at the boundary, not just hidden |
+| **v3: visual composition benchmark** | ✅ **reviewed** | Generated 1080×1350 poster audited numerically: symmetric 60px margins, aligned 2-card grid, centered CTA (pill center = 540px), type scale 102/46/31/24/16, 80% vertical coverage |
+| Competition e2e suite | ✅ verified | `tests/e2e-hybrid` (8 specs) on a flag-on dev server — green locally + in CI on every push |
 | Live on-device inference (Gemini Nano) | ⏳ **pending** | requires a real Chrome 139+ desktop with the Prompt API flag and the model download (headless Chromium has no Prompt API) |
 | Live automatic fallback | ⏳ **partial** | The SDK's fallback wiring is verified by unit tests; the *live* device→cloud transition still needs the on-device run above |
 
@@ -152,6 +160,17 @@ When the pipeline accepts a design, the hybrid surface rasterizes the **real com
 
 1. **`AI/no-model`**: hybrid `getGenerativeModel` params carry no default model — the first live call threw `Must provide a model name`. Fixed: explicit `DEFAULT_CLOUD_MODEL` (env-overridable via `NEXT_PUBLIC_HYBRID_CLOUD_MODEL`), with a unit test pinning the requirement.
 2. **Retired model**: `gemini-2.5-flash-lite` (the docs' documented default at writing time) returns `404 … no longer available to new users` — the API's own error directed to `gemini-3.5-flash-lite`, which now serves as the default.
+
+**v3 review fixes (same day, evening session — each with a unit or e2e regression):**
+
+3. **Cached rejected init** — a failed App Check exchange used to brick the session until reload; now only success is memoized (`firebase-client.ts`, unit-tested retry).
+4. **Debug token exposure** — `NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN` was honored on any host; now localhost-only, and public deployments require the reCAPTCHA Enterprise site key or fail visibly.
+5. **Network-gated model download** — the Gemini Nano download used to require Firebase cloud init + App Check first; it now runs on device rails with no network prerequisite.
+6. **Canvas contract** — dimensions now flow brief → parse fallback → compile page stamp → conformance check, and nothing overwrites pages after validation (the campaign used to patch dims post-checks — the exact anti-pattern the review flagged).
+7. **Temp-ID autosave** — the editor used to mount on the `hybrid-*` temp ID while persistence happened after (autosave 500s); the server row is now created first and the editor adopts the real ID.
+8. **Refinement ≠ regeneration** — `refineWithCloud` used to re-run the pipeline from the bare prompt; `refineSpecWithCloud` now embeds the original DesignSpec in a revision-framed request.
+9. **Campaign consistency** — campaigns used to be 3 independent generations; now a master style spec is derived once and every format is audited against it deterministically (`style drift` is surfaced, never hidden).
+10. **Hidden ≠ enforced** — the competition build now refuses BYO-provider AI routes at the server boundary (`src/middleware.ts`), and CI runs the competition e2e suite on every push (formerly branch-push e2e runs were skipped).
 
 **What remains honestly unverified:** real on-device Gemini Nano inference and the live device→cloud automatic fallback. Both require Chrome desktop 139+ with the Prompt API flag on real hardware (headless CI Chromium cannot run them). The one-click self-test exists to produce that evidence the moment such a browser opens the deployed app.
 

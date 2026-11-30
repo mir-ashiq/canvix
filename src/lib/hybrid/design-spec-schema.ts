@@ -32,9 +32,11 @@ export const DESIGN_SPEC_SCHEMA = Schema.object({
     version: Schema.string({ description: 'Always "v2".' }),
     name: Schema.string({ description: 'Short design name, <= 60 chars.' }),
     format: Schema.object({
+      description:
+        'The canvas CONTRACT. When the brief states exact dimensions, width/height MUST equal them exactly (the deterministic layer rejects any drift).',
       properties: {
-        width: Schema.number({ description: 'Canvas width in px, 200-4000.' }),
-        height: Schema.number({ description: 'Canvas height in px, 200-8000.' }),
+        width: Schema.number({ description: 'Canvas width in px — must match the requested width exactly.' }),
+        height: Schema.number({ description: 'Canvas height in px — must match the requested height exactly.' }),
       },
     }),
     palette: Schema.object({

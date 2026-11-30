@@ -11,10 +11,25 @@
 //     (client SDK — these are public identifiers, not secrets).
 //     When absent, hybrid mode reports "unconfigured" and the UI
 //     shows setup instructions instead of silently faking success.
-//   - App Check is REQUIRED by the hackathon rules. It runs with
-//     the reCAPTCHA Enterprise provider in production and the
-//     debug provider when the site is localhost (debug token must
-//     be registered in the Firebase console; docs/HYBRID.md).
+//   - App Check is REQUIRED by the hackathon rules. Provider
+//     selection is HOST-SCOPED (v3 review fix #1):
+//       * localhost/127.0.0.1 → debug provider. The optional
+//         NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN is ONLY honored
+//         on localhost — it is never inlined into a public
+//         deployment's bundle semantics (a public host ignores it).
+//       * any other host → reCAPTCHA Enterprise with the site key
+//         from NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY. No site key
+//         → hard, visible error. Debug tokens are NEVER exposed on
+//         public deployments.
+//   - Recovery (v3 review fix #5): a REJECTED init/App-Check
+//     promise is never cached — the next call retries from scratch,
+//     so one transient network failure cannot brick the session
+//     until reload. Only SUCCESS is memoized.
+//   - Device rails (v3 review fix #4): getDeviceRails() initializes
+//     ONLY the on-device path (firebase app + getAI + hybrid model
+//     in ONLY_ON_DEVICE mode). It performs NO App Check exchange
+//     and NO network request — downloading Gemini Nano works while
+//     offline, and App Check remains enforced on every cloud call.
 //   - Everything is lazy: no Firebase state at import time, so the
 //     rest of the app (and SSR) is unaffected until /hybrid opts in.
 // ─────────────────────────────────────────────────────────────
@@ -36,6 +51,13 @@ export function readFirebaseConfig(): FirebasePublicConfig | null {
   return { apiKey, authDomain, projectId, appId }
 }
 
+/** True when the page is served from a local development host. */
+export function isLocalHost(): boolean {
+  if (typeof window === 'undefined') return false
+  const h = window.location.hostname
+  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]'
+}
+
 let appPromise: Promise<FirebaseApp> | null = null
 
 type FirebaseApp = {
@@ -43,9 +65,10 @@ type FirebaseApp = {
   options: Record<string, string | undefined>
 }
 
+// ── fix #5: memoize SUCCESS, never failure ─────────────────────
 async function getFirebaseApp(): Promise<FirebaseApp> {
   if (!appPromise) {
-    appPromise = (async () => {
+    const attempt = (async () => {
       const config = readFirebaseConfig()
       if (!config) {
         throw new Error(
@@ -55,23 +78,29 @@ async function getFirebaseApp(): Promise<FirebaseApp> {
       const { initializeApp } = await import('firebase/app')
       return initializeApp(config) as unknown as FirebaseApp
     })()
+    // A rejected attempt must not be cached: the caller can retry
+    // (e.g. after the network returns) and the next getFirebaseApp()
+    // starts a fresh initialization.
+    attempt.catch(() => {
+      if (appPromise === attempt) appPromise = null
+    })
+    appPromise = attempt
   }
   return appPromise
 }
 
 /**
- * Initialize App Check once, before the first AI request.
+ * Initialize App Check once, before the first cloud AI request.
  *
- * Provider choice is automatic and honest:
- *   - NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN set (any host,
- *     including the competition deployment) → the debug provider
- *     with THAT token — the hackathon rules explicitly allow debug
- *     tokens in submissions, and this is how judges on an
- *     unregistered-domain deployment can still pass attestation.
- *   - localhost → debug provider with a throwaway token (Chrome
- *     prints a fresh one to register in the console).
- *   - everywhere else → ReCaptchaEnterpriseProvider with the real
- *     site key from NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY.
+ * Provider choice is HOST-SCOPED and honest (fix #1):
+ *   - localhost → debug provider; honors the optional
+ *     NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN when set (the token
+ *     must be registered in the Firebase console), else a throwaway
+ *     flag (Chrome prints a fresh token to register).
+ *   - non-localhost → ReCaptchaEnterpriseProvider with
+ *     NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY. Missing key = visible
+ *     error. The debug-token env var is IGNORED on public hosts —
+ *     registered debug tokens must never ship in a public bundle.
  *
  * If no provider is configured, we DO NOT silently skip App Check:
  * the error surfaces to the UI (the hackathon requires App Check,
@@ -103,68 +132,80 @@ function setAppCheckState(s: AppCheckState) {
 
 export async function ensureAppCheck(): Promise<void> {
   if (!appCheckPromise) {
-    appCheckPromise = (async () => {
+    const attempt = (async () => {
       const app = await getFirebaseApp()
       setAppCheckState({ state: 'initializing' })
       const { initializeAppCheck, ReCaptchaEnterpriseProvider, getToken } = await import('firebase/app-check')
-      const isLocal =
-        typeof window !== 'undefined' &&
-        (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
+      const local = isLocalHost()
       const siteKey = process.env.NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY
       const debugToken = process.env.NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN
       let provider: 'debug' | 'recaptcha-enterprise'
-      if (debugToken) {
-        // Explicit debug token: the deployment opts into the debug
-        // provider (rules allow it for hackathon submissions). Must
-        // be set BEFORE initializeAppCheck.
-        ;(window as unknown as Record<string, unknown>).FIREBASE_APPCHECK_DEBUG_TOKEN = debugToken
-        provider = 'debug'
-      } else if (isLocal) {
-        // Local development: debug provider with a throwaway token;
-        // Chrome prints a real token to register at Firebase
-        // console → App Check → Apps → Manage debug tokens.
-        ;(window as unknown as Record<string, unknown>).FIREBASE_APPCHECK_DEBUG_TOKEN = true
+      if (local) {
+        // Local development ONLY. The explicit token (if provided)
+        // must be registered at Firebase console → App Check → Apps
+        // → Manage debug tokens; otherwise a throwaway flag makes
+        // Chrome print a fresh token to register.
+        ;(window as unknown as Record<string, unknown>).FIREBASE_APPCHECK_DEBUG_TOKEN = debugToken || true
         provider = 'debug'
       } else if (!siteKey) {
         throw new Error(
-          'App Check is not configured: set NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY (reCAPTCHA Enterprise site key) for this domain, or NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN to use the debug provider allowed for hackathon judging. Canvix Hybrid requires App Check before any AI call — see docs/HYBRID.md.',
+          'App Check is not configured for this deployment: set NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY (reCAPTCHA Enterprise site key registered for this domain). Canvix Hybrid requires App Check before any AI call — debug tokens are local-only by design. See docs/HYBRID.md.',
         )
       } else {
         provider = 'recaptcha-enterprise'
       }
-      // On hosted deployments the real site key is required above;
-      // the well-known reCAPTCHA test key below only ever runs in
-      // debug mode (the debug flag swaps in the debug provider).
       const appCheck = initializeAppCheck(app as never, {
         provider: new ReCaptchaEnterpriseProvider(
-          siteKey ?? '6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI',
+          local ? '6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI' : siteKey!,
         ),
         isTokenAutoRefreshEnabled: true,
       })
       // Explicit token exchange: a failure sets a VISIBLE state —
-      // never swallowed. The first AI request surfaces the same
-      // error if it retries; the UI shows the exact reason.
+      // never swallowed. fix #5: the failed promise is NOT cached;
+      // the next call retries the exchange.
       try {
         await getToken(appCheck, false)
         setAppCheckState({ state: 'token-ok', provider })
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err)
         setAppCheckState({ state: 'token-failed', reason, provider })
-        // Do not cache the failure as app-check-ok; surface it on
-        // the first AI request too (the throw propagates).
         throw new Error(
           `App Check attestation failed: ${reason}. ${provider === 'debug' ? 'Check that the debug token is registered in the Firebase console (App Check → Apps → Manage debug tokens).' : 'Check that the reCAPTCHA Enterprise site key matches this domain.'}`,
         )
       }
     })()
+    // fix #5: only SUCCESS is memoized — a rejected attempt clears
+    // the cache so the next call retries from a clean slate.
+    attempt.catch(() => {
+      if (appCheckPromise === attempt) appCheckPromise = null
+    })
+    appCheckPromise = attempt
   }
   return appCheckPromise
 }
 
-/** The AI Logic entry point, with App Check enforced first. */
+/** The AI Logic entry point for CLOUD-capable sessions, with App
+ *  Check enforced first. Cloud and auto modes must come through
+ *  here; the debug/local rules above apply. */
 export async function getHybridAI(): Promise<HybridAI> {
   const app = await getFirebaseApp()
   await ensureAppCheck()
+  const { getAI, GoogleAIBackend } = await import('firebase/ai')
+  return getAI(app as never, { backend: new GoogleAIBackend() }) as unknown as HybridAI
+}
+
+/**
+ * fix #4 — device-only rails: Firebase app + AI handle with NO App
+ * Check exchange and NO cloud dependency. Used by the on-device
+ * model download and by local-only inference. initializeApp() and
+ * getAI() are local SDK operations — no network round-trip — so a
+ * user can download Gemini Nano (or re-check availability) while
+ * offline, and a local-only session never touches the network.
+ * Every CLOUD request still goes through getHybridAI() and is App
+ * Check-enforced; nothing here weakens that.
+ */
+export async function getDeviceRails(): Promise<HybridAI> {
+  const app = await getFirebaseApp()
   const { getAI, GoogleAIBackend } = await import('firebase/ai')
   return getAI(app as never, { backend: new GoogleAIBackend() }) as unknown as HybridAI
 }
@@ -201,10 +242,10 @@ interface LanguageModelLike {
 
 /**
  * Probe Chrome's Prompt API state. Pure inspection — no downloads,
- * no user gesture needed. `downloading` is not directly observable
- * via `availability()` (it reports 'downloading' only while Chrome
- * itself is fetching); progress is surfaced separately through
- * initializeDeviceModel()'s callback.
+ * no user gesture needed, no network. `downloading` is not directly
+ * observable via `availability()` (it reports 'downloading' only
+ * while Chrome itself is fetching); progress is surfaced separately
+ * through initializeDeviceModel()'s callback.
  */
 export async function probeDeviceModel(): Promise<DeviceModelStatus> {
   if (!hasPromptApi()) return { state: 'no-api' }
@@ -224,7 +265,9 @@ export async function probeDeviceModel(): Promise<DeviceModelStatus> {
  * Download/prepare the on-device model. MUST be called from a user
  * gesture (a click) — the Prompt API enforces this. Reports honest
  * progress (0..1) while downloading; resolves immediately when the
- * model is already available.
+ * model is already available. fix #4: runs on the DEVICE rails —
+ * no App Check exchange, no network prerequisite; the download
+ * works while offline.
  */
 export async function initializeDeviceModel(
   generativeModel: DeviceInitializable,

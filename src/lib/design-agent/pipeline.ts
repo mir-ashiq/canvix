@@ -225,8 +225,16 @@ export async function runDesignAgent(opts: {
     const raw = await opts.model.plan({ brief, toolbox, feedback })
     modelCalls += 1
 
-    // parse (deterministic, honest failure)
-    const parsed = parseSpecResponse(raw)
+    // parse (deterministic, honest failure). v3 fix #6: the brief's
+    // mandatory dimensions are the FALLBACK canvas — a spec whose
+    // format is missing/wrong still parses to the EXACT requested
+    // canvas, and briefConformance below rejects any drift, so the
+    // compiled design can never ship at the wrong dimensions.
+    const parsed = parseSpecResponse(
+      raw,
+      brief.dimensions?.width,
+      brief.dimensions?.height,
+    )
     if (!parsed.ok) {
       stages.push({ name: `plan+parse (round ${revisionRounds + 1})`, ok: false, detail: `parse failed: ${parsed.error}`, modelCall: true })
       // a parse failure with no prior spec: nothing to revise against
@@ -355,7 +363,12 @@ export async function runDesignAgent(opts: {
       if (isAborted()) return abortedRun({ brief, spec: current.spec })
       const revisedRaw = await opts.model.plan({ brief, toolbox, feedback: reviseFeedback })
       modelCalls += 1
-      const revisedParsed = parseSpecResponse(revisedRaw)
+      // fix #6 (cont.): revision rounds keep the same canvas contract.
+      const revisedParsed = parseSpecResponse(
+        revisedRaw,
+        brief.dimensions?.width,
+        brief.dimensions?.height,
+      )
       if (!revisedParsed.ok) {
         stages.push({ name: `visual-revision (pass ${passes})`, ok: false, detail: `revised spec unparseable — previous passing design kept (${revisedParsed.error})`, modelCall: true })
         visualPasses.push({ round: passes, issues: critique.issues, summary: critique.summary, action: 'rejected-by-checks' })

@@ -1,0 +1,16 @@
+▲ Next.js 16.4.6
+- Local:         http://localhost:3000
+- Network:       http://0.0.0.0:3000
+✓ Ready in 0ms
+✓ Running next.config took 5ms
+prisma:error 
+Invalid `prisma.template.count()` invocation:
+
+
+Can't reach database server at 127.0.0.1:5433
+{"ts":"2026-11-30T11:36:50.807Z","level":"error","event":"template_library_sync_failed","message":"\nInvalid `prisma.template.count()` invocation:\n\n\nCan't reach database server at 127.0.0.1:5433","note":"non-fatal: the app serves with whatever the database already holds"}
+prisma:error 
+Invalid `prisma.trafficStat.upsert()` invocation:
+
+
+Can't reach database server at 127.0.0.1:5433

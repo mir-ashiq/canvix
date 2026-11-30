@@ -88,4 +88,45 @@ test.describe('Canvix Hybrid competition surface', () => {
     ])
     await context.setOffline(false)
   })
+
+  // ── v3 review fixes: deterministic, CI-safe regressions ──────
+
+  test('v3#6: the deterministic draft honors the exact requested canvas (1080x1350)', async ({ page }) => {
+    await page.goto('/hybrid', { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('heading', { name: 'Canvix Hybrid' })).toBeVisible({ timeout: 60_000 })
+    await page
+      .getByPlaceholder(/Launch poster/i)
+      .fill('Poster "Exact Canvas" warm palette 1080x1350')
+    await page.getByRole('button', { name: /deterministic draft \(no ai\)/i }).click()
+    await expect(page.getByLabel('Design canvas')).toBeVisible({ timeout: 60_000 })
+    // the editor's page toolbar shows the page size: 1080×1350
+    await expect(page.getByText('1080×1350').first()).toBeVisible({ timeout: 20_000 })
+  })
+
+  test('v3#3: the deterministic draft opens WITHOUT any server upload (privacy by default)', async ({ page }) => {
+    await page.goto('/hybrid', { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('heading', { name: 'Canvix Hybrid' })).toBeVisible({ timeout: 60_000 })
+    const uploads: string[] = []
+    page.on('request', (req) => {
+      if (req.method() === 'POST' && req.url().includes('/api/designs')) uploads.push(req.url())
+    })
+    await page.getByPlaceholder(/Launch poster/i).fill('Poster "Private Draft" 800x600')
+    await page.getByRole('button', { name: /deterministic draft \(no ai\)/i }).click()
+    await expect(page.getByLabel('Design canvas')).toBeVisible({ timeout: 60_000 })
+    // no autosave POST may fire for a local-only draft (fix #3)
+    await page.waitForTimeout(2_500)
+    expect(uploads).toHaveLength(0)
+    // and the URL carries the LOCAL hybrid id, not a server id
+    await expect(page).toHaveURL(/\/design\/hybrid-/)
+  })
+
+  test('v3#9: competition build refuses BYO-provider AI routes at the server boundary (403)', async ({ request }) => {
+    // The competition deployment ships NEXT_PUBLIC_HYBRID_COMPETITION=1;
+    // CI runs the same build, so the guard must answer 403 — for curl
+    // clients too, not just hidden UI.
+    const res = await request.post('/api/ai/write', { data: { texts: ['x'] } })
+    expect(res.status()).toBe(403)
+    const body = (await res.json()) as { error?: string }
+    expect(body.error).toContain('Firebase AI Logic')
+  })
 })

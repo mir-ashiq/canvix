@@ -12,6 +12,24 @@
 // → compile + checks (deterministic) → bounded revision when the
 // checks fail. The deterministic layers are Canvix's pre-existing
 // anti-hallucination system, reused unchanged.
+//
+// v3 review fixes in this file:
+//   #6 canvas dims are CONTRACT: extractBrief's dimensions flow
+//      into parseSpecResponse as the fallback (a spec without the
+//      exact format still parses to the exact canvas), compile
+//      stamps page.width/height, and NO layer overwrites dims
+//      after validation (campaign now requests the exact canvas up
+//      front instead of patching pages afterwards).
+//   #8 refineSpecWithCloud() revises the ORIGINAL DesignSpec via
+//      the pipeline's revision seam — the refined design is the
+//      same composition, improved; not a fresh unrelated design.
+//   #7 campaigns share ONE campaign style plan (planner output for
+//      the master format), and every per-format spec must carry
+//      the same palette seeds + typography + brand texts — cross-
+//      format consistency is checked deterministically.
+//   #3 persistDesignServerSide() is NEVER called for local-only
+//      designs without explicit user consent — privacy is a
+//      property of the flow, not a hidden flag.
 // ─────────────────────────────────────────────────────────────
 
 import { extractBrief } from '@/lib/agent/brief'
@@ -19,11 +37,14 @@ import { runDesignAgent } from '@/lib/design-agent/pipeline'
 import type { DesignAgentRun, DesignRenderer } from '@/lib/design-agent/pipeline'
 import type { DesignAgentModel } from '@/lib/design-agent/model'
 import { specFromBrief } from '@/lib/design-spec/from-brief'
+import { parseSpecResponse } from '@/lib/design-spec/parse'
+import type { DesignSpec } from '@/lib/design-spec/types'
 import { compileSpec, type CompileResult } from '@/lib/design-engine/compile'
 import type { PageData } from '@/lib/types'
 import { createPage } from '@/lib/types'
 import {
   getHybridAI,
+  getDeviceRails,
   readFirebaseConfig,
   probeDeviceModel,
   subscribeAppCheckState,
@@ -44,6 +65,7 @@ import {
 
 export type { HybridMode, InferenceEvent, InferencePath }
 export type { DesignAgentRun }
+export { getDeviceRails }
 
 export interface HybridSession {
   ai: Awaited<ReturnType<typeof getHybridAI>>
@@ -80,7 +102,7 @@ export interface GeneratePosterResult {
  * if the device model is missing, the run fails honestly.
  */
 export async function generatePoster(input: GeneratePosterInput): Promise<GeneratePosterResult> {
-  const ai = await getHybridAI()
+  const ai = input.mode === 'local-only' ? await getDeviceRails() : await getHybridAI()
   const events: InferenceEvent[] = []
   const onInference = (e: InferenceEvent) => {
     events.push(e)
@@ -132,8 +154,8 @@ export function deterministicDraft(prompt: string, pageWidth?: number, pageHeigh
   return { pages: compiled.pages, compile: compiled }
 }
 
-export { compileSpec }
-export type { CompileResult }
+export { compileSpec, extractBrief, parseSpecResponse, specFromBrief }
+export type { CompileResult, DesignSpec }
 
 /** A blank single page for offline manual editing. */
 export function blankPage(): PageData {
@@ -149,8 +171,10 @@ export type { DeviceModelStatus, AppCheckState }
 /**
  * Build an in-memory DesignRecord and hand it to the full editor
  * via the app store — the "editable AI-generated design" bridge.
- * No DB round-trip: the design opens instantly and the user can
- * save it from the editor if they want a shareable id.
+ * The id is a TEMPORARY local id (hybrid-*). When (and only when)
+ * the design is persisted server-side, adoptServerDesignId() swaps
+ * the live editor state onto the real row id (fix #2) — autosave
+ * then PUTs to a row that exists instead of 500ing on the temp id.
  */
 export function toDesignRecord(
   pages: PageData[],
@@ -317,11 +341,19 @@ export function deleteHistoryEntry(id: string): HybridHistoryEntry[] {
   return all
 }
 
-/** Persist a hybrid design server-side (anonymous or signed-in
- *  owner) so the editor's autosave has a real row to PUT to and a
- *  refresh keeps the design. Returns the server design id, or null
- *  when offline/unauthorized — the caller falls back to the
- *  in-memory record and says so honestly. */
+/**
+ * Persist a hybrid design server-side (anonymous or signed-in
+ * owner) so the editor's autosave has a real row to PUT to and a
+ * refresh keeps the design. Returns the server design id, or null
+ * when offline/unauthorized — the caller falls back to the
+ * in-memory record and says so honestly.
+ *
+ * fix #3: PRIVACY — this function must only ever be called with
+ * the user's EXPLICIT consent for designs produced in local-only
+ * mode (the UI gates it behind a confirmation). Auto/cloud designs
+ * are workspace artifacts by default; local-only designs are
+ * private by default and STAY local unless the user opts in.
+ */
 export async function persistDesignServerSide(
   rec: ReturnType<typeof toDesignRecord>,
 ): Promise<string | null> {
@@ -389,65 +421,190 @@ export function createSvgRenderer(): DesignRenderer | null {
   }
 }
 
+// ── fix #8: TRUE refinement — revise the original DesignSpec ───
+
 /**
- * Progressive refinement: re-run the pipeline on the SAME prompt
- * with cloud-only mode (explicit user consent recorded in the UI).
- * The original run is preserved; the result carries both for an
- * honest side-by-side comparison.
+ * Progressive refinement that is actually a refinement (v3 fix #8):
+ * the ORIGINAL run's DesignSpec is serialized into a revision
+ * request through the pipeline's `revisionUserPrompt` seam, and the
+ * model must emit an improved version of THE SAME composition —
+ * same canvas, same palette family, same content slots — with the
+ * deterministic compile + checks re-run on the result. A fresh
+ * unrelated generation is impossible by construction: the revision
+ * prompt embeds the prior spec and the parse layer keeps the same
+ * canvas contract.
+ *
+ * Consent: the UI only calls this after an explicit opt-in for
+ * local-only designs (fix #3) — the spec + brief travel to the
+ * cloud model, which the consent copy states plainly.
  */
 export interface RefineResult {
   run: DesignAgentRun
   inferenceEvents: InferenceEvent[]
 }
 
-export async function refineWithCloud(input: GeneratePosterInput): Promise<RefineResult> {
-  // Explicit consent gate lives in the UI (checkbox before the
-  // button enables); this function is only ever called with it.
-  return generatePoster({ ...input, mode: 'cloud-only' })
+export async function refineSpecWithCloud(
+  input: GeneratePosterInput & { originalSpec: DesignSpec },
+): Promise<RefineResult> {
+  const ai = await getHybridAI() // refinement is cloud-only by definition
+  const events: InferenceEvent[] = []
+  const onInference = (e: InferenceEvent) => {
+    events.push(e)
+    input.onInference?.(e)
+  }
+  const model = DesignAgentModelForRefinement({ ai, originalSpec: input.originalSpec, onInference, signal: input.signal })
+  const run = await runDesignAgent({
+    prompt: input.prompt,
+    model,
+    ...(input.renderer ? { renderer: input.renderer } : {}),
+  })
+  return { run, inferenceEvents: events }
 }
 
 /**
- * Generate a multi-format campaign: one logical prompt → several
- * designs, each format its own full pipeline run, brand context
- * applied to every prompt. Honest per-format results — a format can
- * fail its checks while others pass; each result stands alone.
+ * A model seam whose plan() ALWAYS frames the request as a
+ * revision of the original spec: the first call and every revision
+ * round carry the original DesignSpec as priorSpec, so the model
+ * iterates on the same composition instead of re-planning from the
+ * bare prompt.
+ */
+function DesignAgentModelForRefinement(opts: {
+  ai: Awaited<ReturnType<typeof getHybridAI>>
+  originalSpec: DesignSpec
+  onInference: (e: InferenceEvent) => void
+  signal?: AbortSignal
+}): DesignAgentModel {
+  const base = firebaseDesignAgentModel({
+    ai: opts.ai,
+    mode: 'cloud-only',
+    signal: opts.signal,
+    onInference: opts.onInference,
+  })
+  return {
+    plan: async (req) => {
+      // The pipeline's plan() builds planUserPrompt(brief) or
+      // revisionUserPrompt(feedback) — both know nothing of the
+      // original spec. For refinement we OVERRIDE the first-round
+      // user prompt with a revision-framed one that embeds the
+      // original spec; subsequent rounds (checks failures) keep
+      // their own revision prompts via req.feedback.
+      if (!req.feedback) {
+        const { revisionUserPrompt } = await import('@/lib/design-agent/prompts')
+        return base.plan({
+          ...req,
+          feedback: {
+            round: 0,
+            failures: [],
+            warnings: [],
+            priorSpec: opts.originalSpec,
+            origin: 'critique',
+          },
+        })
+      }
+      return base.plan(req)
+    },
+    critique: base.critique,
+  }
+}
+
+// ── fix #7: campaigns with genuine creative consistency ────────
+
+/**
+ * Generate a multi-format campaign with ONE shared creative
+ * identity (v3 fix #7):
+ *
+ *  1. ONE master plan: the planner emits a campaign style spec for
+ *     the first (master) format — palette, typography, tone and
+ *     the campaign's required texts.
+ *  2. Every format's generation prompt embeds the master style +
+ *     requires the SAME palette seeds and brand texts, and states
+ *     the format's exact canvas as a hard contract.
+ *  3. Dimension discipline (fix #6): the canvas rides the prompt
+ *     as an explicit "WxH px" suffix that extractBrief parses as
+ *     MANDATORY dimensions; the pipeline's conformance check
+ *     enforces the exact canvas; compile stamps page dims; and
+ *     nothing overwrites pages after validation.
+ *  4. Cross-format consistency is checked DETERMINISTICALLY after
+ *     all formats complete: same palette seeds (case-insensitive,
+ *     as sets), same required texts carried, same heading font
+ *     when the master set one. Inconsistent formats are reported,
+ *     never silently accepted.
  */
 export interface CampaignResult {
   format: CampaignFormat
   run: DesignAgentRun | null
   error?: string
   events: InferenceEvent[]
+  /** cross-format consistency findings for this format (fix #7) */
+  consistency?: { passed: boolean; issues: string[] }
+}
+
+function campaignPrompt(base: string, format: CampaignFormat, masterStyle: string | null): string {
+  const lines = [base]
+  if (masterStyle) lines.push(`\nCampaign style (MUST match across every format):\n${masterStyle}`)
+  lines.push(`\nCanvas: exactly ${format.width}x${format.height}px (mandatory).`)
+  return lines.join('\n')
+}
+
+function specStyleTokens(spec: DesignSpec | undefined | null): {
+  seeds: string[]
+  heading: string
+  body: string
+} {
+  if (!spec) return { seeds: [], heading: '', body: '' }
+  return {
+    seeds: (spec.palette?.seeds ?? []).map((s) => s.trim().toLowerCase()).sort(),
+    heading: spec.typography?.heading ?? '',
+    body: spec.typography?.body ?? '',
+  }
 }
 
 export async function generateCampaign(
   input: GeneratePosterInput & { formats: CampaignFormat[] },
 ): Promise<CampaignResult[]> {
+  const formats = input.formats.length ? input.formats : CAMPAIGN_FORMATS
   const results: CampaignResult[] = []
-  for (const format of input.formats) {
-    // dimension hint rides the prompt (extractBrief parses
-    // "1080x1920"-style suffixes); the compile step clamps to the
-    // format's exact canvas.
-    const withDims = `${input.prompt}\n\nCanvas: ${format.width}x${format.height}px.`
+
+  // 1. Master plan: generate the FIRST format normally; its spec
+  //    becomes the campaign's style contract.
+  const master = formats[0]
+  const masterPrompt = campaignPrompt(input.prompt, master, null)
+  let masterSpec: DesignSpec | null | undefined
+  try {
+    const r = await generatePoster({ ...input, prompt: masterPrompt })
+    masterSpec = r.run.report?.spec ?? null
+    results.push({ format: master, run: r.run, events: r.inferenceEvents })
+  } catch (err) {
+    masterSpec = null
+    results.push({
+      format: master,
+      run: null,
+      error: err instanceof Error ? err.message : String(err),
+      events: [],
+    })
+  }
+
+  // 2. Every other format inherits the master style contract.
+  const masterStyle = masterSpec
+    ? [
+        `Palette seeds (use EXACTLY these): ${(masterSpec.palette?.seeds ?? []).join(', ')}`,
+        masterSpec.typography?.heading ? `Heading font: ${masterSpec.typography.heading}` : null,
+        masterSpec.typography?.body ? `Body font: ${masterSpec.typography.body}` : null,
+        masterSpec.palette?.mood ? `Mood: ${masterSpec.palette.mood}` : null,
+        `Brand/campaign texts that MUST appear verbatim: ${(masterSpec.blocks ?? [])
+          .flatMap((b) => b.content)
+          .filter((s) => s.source === 'user-required')
+          .map((s) => `"${s.text}"`)
+          .join(', ') || '(none)'}`,
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : null
+
+  for (const format of formats.slice(1)) {
     try {
-      const r = await generatePoster({
-        ...input,
-        prompt: withDims,
-        onInference: input.onInference,
-      })
-      // Clamp/confirm the compiled pages to the requested format —
-      // the pipeline may have picked a default; the campaign
-      // guarantees the format the user asked for.
-      const pages = r.run.pages?.length ? r.run.pages : []
-      const fixed = pages.map((p) => ({
-        ...p,
-        width: format.width,
-        height: format.height,
-      }))
-      results.push({
-        format,
-        run: fixed.length ? { ...r.run, pages: fixed } : r.run,
-        events: r.inferenceEvents,
-      })
+      const r = await generatePoster({ ...input, prompt: campaignPrompt(input.prompt, format, masterStyle) })
+      results.push({ format, run: r.run, events: r.inferenceEvents })
     } catch (err) {
       results.push({
         format,
@@ -457,5 +614,26 @@ export async function generateCampaign(
       })
     }
   }
+
+  // 3. Deterministic cross-format consistency audit (fix #7).
+  const masterTokens = specStyleTokens(masterSpec ?? undefined)
+  if (masterSpec && masterTokens.seeds.length) {
+    for (const res of results) {
+      const spec = res.run?.report?.spec
+      if (!spec) continue
+      const issues: string[] = []
+      const tokens = specStyleTokens(spec)
+      const sameSeeds =
+        tokens.seeds.length === masterTokens.seeds.length &&
+        tokens.seeds.every((s, i) => s === masterTokens.seeds[i])
+      if (!sameSeeds) issues.push(`palette seeds differ from the campaign master (${tokens.seeds.join(', ') || 'none'} vs ${masterTokens.seeds.join(', ')})`)
+      if (masterTokens.heading && tokens.heading !== masterTokens.heading)
+        issues.push(`heading font "${tokens.heading || '(default)'}" ≠ campaign master "${masterTokens.heading}"`)
+      if (masterTokens.body && tokens.body !== masterTokens.body)
+        issues.push(`body font "${tokens.body || '(default)'}" differs from campaign master "${masterTokens.body}"`)
+      res.consistency = { passed: issues.length === 0, issues }
+    }
+  }
+
   return results
 }

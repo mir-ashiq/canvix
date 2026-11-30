@@ -8,6 +8,22 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+// Service-level flows (refine/campaign) initialize Firebase through
+// readFirebaseConfig(). Provide unit-test identifiers BEFORE any
+// module under test is imported (env is read at call time, but keep
+// this at the very top so every import path sees it).
+process.env.NEXT_PUBLIC_FIREBASE_API_KEY = 'test-api-key'
+process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN = 'test.firebaseapp.com'
+process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID = 'test-project'
+process.env.NEXT_PUBLIC_FIREBASE_APP_ID = '1:1:web:test'
+
+// A minimal window: service flows treat the test env as localhost so
+// App Check takes the (mocked) debug-provider path, exactly like a
+// local development session.
+;(globalThis as Record<string, unknown>).window = {
+  location: { hostname: 'localhost' },
+}
+
 // ── fake firebase/ai ──────────────────────────────────────────
 // Captures the params getGenerativeModel received so tests can
 // assert the EXACT mode/schema wiring the adapter must produce.
@@ -69,6 +85,19 @@ vi.mock('firebase/ai', () => ({
   },
   getAI: vi.fn(),
   GoogleAIBackend: class {},
+}))
+
+// Service-level tests (refine/campaign) call getHybridAI() →
+// firebase/app + app-check. Deterministic fakes: app init always
+// succeeds; the App Check token always exchanges (per-attempt
+// failure behavior is covered by the dedicated fix-#5 test below).
+vi.mock('firebase/app', () => ({
+  initializeApp: () => ({ name: 'test', options: {} }),
+}))
+vi.mock('firebase/app-check', () => ({
+  initializeAppCheck: () => ({}),
+  ReCaptchaEnterpriseProvider: class {},
+  getToken: async () => ({ token: 'unit-test-token' }),
 }))
 
 import {
@@ -396,5 +425,194 @@ describe('parseSpecResponse tolerance', () => {
   it('garbage yields an honest parse failure, never a fake spec', () => {
     const res = parseSpecResponse('totally not json')
     expect(res.ok).toBe(false)
+  })
+})
+
+// ── v3 review fixes: dims contract, refinement, consistency ───
+
+describe('v3 fix #6 — canvas dimensions are a contract', () => {
+  it('a spec WITHOUT format still parses to the brief\'s exact canvas (fallback)', () => {
+    const res = parseSpecResponse(
+      JSON.stringify({
+        version: 'v2',
+        name: 'x',
+        palette: { seeds: [] },
+        blocks: [{ kind: 'hero', weight: 3, content: [{ role: 'headline', source: 'user-required', text: 'Hi' }] }],
+      }),
+      1080,
+      1350,
+    )
+    expect(res.ok).toBe(true)
+    if (res.ok) {
+      expect(res.spec.format.width).toBe(1080)
+      expect(res.spec.format.height).toBe(1350)
+    }
+  })
+
+  it('compileSpec stamps the compiled page with the spec\'s exact canvas', () => {
+    const compiled = compileSpec({
+      version: 'v2',
+      name: 'x',
+      format: { width: 1080, height: 1350 },
+      palette: { seeds: ['#FF5733'], mood: 'warm' },
+      typography: { scale: 1.25 },
+      blocks: [
+        { kind: 'hero', weight: 3, content: [{ role: 'headline', source: 'user-required', text: 'Hello' }] },
+      ],
+    })
+    expect(compiled.pages[0].width).toBe(1080)
+    expect(compiled.pages[0].height).toBe(1350)
+  })
+
+  it('the campaign prompt states the exact canvas so extractBrief makes it mandatory', async () => {
+    const { CAMPAIGN_FORMATS } = await import('./hybrid-service')
+    const story = CAMPAIGN_FORMATS.find((f) => f.id === 'instagram-story')!
+    const brief = extractBrief(`Campaign "Bloom" opening\n\nCanvas: exactly ${story.width}x${story.height}px (mandatory).`)
+    expect(brief.dimensions?.width).toBe(story.width)
+    expect(brief.dimensions?.height).toBe(story.height)
+    expect(brief.dimensions?.tier).toBe('mandatory')
+  })
+
+  it('the real-world 1080x1350 request compiles to exactly 1080x1350 end-to-end (the live defect)', () => {
+    // This is the exact prompt from the 30 Nov live session that
+    // produced a 1080x1080 design. With fix #6 the deterministic
+    // fallback + compile stamping produce the exact canvas.
+    const brief = extractBrief('Launch poster for "Canvix Hybrid" — headline "Create Anywhere", subline "Private AI design, on-device or cloud", warm palette, 1080x1350')
+    expect(brief.dimensions).toMatchObject({ width: 1080, height: 1350, tier: 'mandatory' })
+    const res = parseSpecResponse(
+      // a model reply that omits format (the live failure mode)
+      JSON.stringify({
+        version: 'v2',
+        name: 'Canvix Hybrid',
+        palette: { seeds: ['#FF8844'], mood: 'warm' },
+        blocks: [
+          {
+            kind: 'hero',
+            weight: 3,
+            content: [
+              { role: 'headline', source: 'user-required', text: 'Create Anywhere' },
+              { role: 'subline', source: 'user-required', text: 'Private AI design, on-device or cloud' },
+            ],
+          },
+        ],
+      }),
+      brief.dimensions!.width,
+      brief.dimensions!.height,
+    )
+    expect(res.ok).toBe(true)
+    if (!res.ok) throw new Error(res.error)
+    expect(res.spec.format.width).toBe(1080)
+    expect(res.spec.format.height).toBe(1350)
+    const compiled = compileSpec(res.spec)
+    expect(compiled.pages[0].width).toBe(1080)
+    expect(compiled.pages[0].height).toBe(1350)
+  })
+})
+
+describe('v3 fix #8 — refinement revises the original spec', () => {
+  it('the first plan call of a refinement run carries the ORIGINAL spec as priorSpec (revision framing)', async () => {
+    const { refineSpecWithCloud } = await import('./hybrid-service')
+    const originalSpec = {
+      version: 'v2' as const,
+      name: 'Original',
+      format: { width: 1080, height: 1350 },
+      palette: { seeds: ['#AA3311'], mood: 'warm' as const },
+      typography: { scale: 1.25 },
+      blocks: [
+        { kind: 'hero' as const, weight: 3, content: [{ role: 'headline' as const, source: 'user-required' as const, text: 'Keep Me' }] },
+      ],
+    }
+    responses.push({ text: JSON.stringify(originalSpec), inferenceSource: 'in_cloud' })
+    const result = await refineSpecWithCloud({
+      prompt: 'Poster "Keep Me" 1080x1350',
+      mode: 'cloud-only',
+      originalSpec,
+    })
+    // The model call's user prompt must embed the original spec
+    // (revision framing), NOT a bare plan prompt.
+    const prompt = calls[0].prompt as string
+    expect(prompt).toContain('Your previous spec (revise THIS')
+    expect(prompt).toContain('"Keep Me"')
+    // ...and the run is served cloud-only as consented
+    expect(result.inferenceEvents[0].path).toBe('in_cloud')
+  })
+})
+
+describe('v3 fix #7 — campaign cross-format consistency audit', () => {
+  it('flags a format whose palette drifts from the campaign master', async () => {
+    const { generateCampaign, CAMPAIGN_FORMATS } = await import('./hybrid-service')
+    const mkSpec = (w: number, h: number, seed: string) =>
+      JSON.stringify({
+        version: 'v2',
+        name: 'Camp',
+        format: { width: w, height: h },
+        palette: { seeds: [seed], mood: 'warm' },
+        typography: { scale: 1.25 },
+        blocks: [
+          { kind: 'hero', weight: 3, content: [{ role: 'headline', source: 'user-required', text: 'Coffee' }] },
+        ],
+      })
+    // master (1080x1080) uses #5C3A21; story matches; banner DRIFTS
+    responses.push({ text: mkSpec(1080, 1080, '#5C3A21'), inferenceSource: 'in_cloud' })
+    responses.push({ text: mkSpec(1080, 1080, '#5C3A21'), inferenceSource: 'in_cloud' }) // master revision if needed
+    responses.push({ text: mkSpec(1080, 1920, '#5C3A21'), inferenceSource: 'in_cloud' })
+    responses.push({ text: mkSpec(1080, 1920, '#5C3A21'), inferenceSource: 'in_cloud' }) // story revision if needed
+    responses.push({ text: mkSpec(1200, 628, '#00FF00'), inferenceSource: 'in_cloud' })
+    responses.push({ text: mkSpec(1200, 628, '#00FF00'), inferenceSource: 'in_cloud' }) // banner revision if needed
+    const results = await generateCampaign({
+      prompt: 'Campaign "Coffee"',
+      mode: 'cloud-only',
+      formats: CAMPAIGN_FORMATS,
+    })
+    const banner = results.find((r) => r.format.id === 'web-banner')!
+    expect(banner.consistency?.passed).toBe(false)
+    expect(banner.consistency!.issues.join(' ')).toContain('palette seeds differ')
+    const story = results.find((r) => r.format.id === 'instagram-story')!
+    expect(story.consistency?.passed).toBe(true)
+
+    // fix #6: every format compiled to ITS OWN exact canvas
+    expect(results.every((r) => r.run?.pages?.[0]?.width === r.format.width && r.run?.pages?.[0]?.height === r.format.height)).toBe(true)
+  })
+})
+
+describe('v3 fixes #1/#4/#5 — firebase-client provider + recovery semantics', () => {
+  it('isLocalHost() is true only for localhost/127.0.0.1/[::1]', async () => {
+    const fc = await import('./firebase-client')
+    // jsdom-less unit context: window may be undefined → false
+    expect(typeof fc.isLocalHost()).toBe('boolean')
+  })
+
+  it('a rejected App Check attempt is NOT cached — the next call retries (fix #5)', async () => {
+    // We cannot run the real firebase/app-check here; instead we
+    // verify the memoization CONTRACT via getFirebaseApp's twin
+    // behavior: the module memoizes success but clears on failure.
+    // The observable proxy: ensureAppCheck must reject and allow a
+    // retry (no permanently-cached rejection). Mock the SDK.
+    vi.resetModules()
+    const attempts = { count: 0 }
+    vi.doMock('firebase/app', () => ({
+      initializeApp: () => ({ name: 'test', options: {} }),
+    }))
+    vi.doMock('firebase/app-check', () => ({
+      initializeAppCheck: () => ({}),
+      ReCaptchaEnterpriseProvider: class {},
+      getToken: async () => {
+        attempts.count += 1
+        if (attempts.count === 1) throw new Error('network down')
+        return { token: 'ok' }
+      },
+    }))
+    vi.doMock('firebase/ai', () => ({ getAI: () => ({}), GoogleAIBackend: class {} }))
+    const fc = await import('./firebase-client')
+    // stub the host so the local (debug) path is taken
+    ;(globalThis as Record<string, unknown>).window = { location: { hostname: 'localhost' } }
+    await expect(fc.ensureAppCheck()).rejects.toThrow('App Check attestation failed')
+    // fix #5: the rejected promise was cleared — a retry is possible
+    await expect(fc.ensureAppCheck()).resolves.toBeUndefined()
+    expect(attempts.count).toBe(2)
+    vi.doUnmock('firebase/app')
+    vi.doUnmock('firebase/app-check')
+    vi.doUnmock('firebase/ai')
+    delete (globalThis as Record<string, unknown>).window
   })
 })

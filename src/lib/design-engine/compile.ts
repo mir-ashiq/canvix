@@ -166,6 +166,14 @@ export function compileSpec(spec: DesignSpec): CompileResult {
     id: 'spec_page_1',
     background: { type: 'solid', color: palette.roles.background },
     elements,
+    // v3 fix #6: the compiled page carries the spec's exact canvas.
+    // Consumers (export, renderer, hand-off) read page.width/height
+    // instead of assuming a default; the value always matches what
+    // the checks validated against — nothing downstream may change
+    // it (a different canvas would invalidate every in-canvas /
+    // fit / overlap check already performed).
+    width: spec.format.width,
+    height: spec.format.height,
   }
 
   // ── the check report ──

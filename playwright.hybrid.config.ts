@@ -34,9 +34,14 @@ export default defineConfig({
   webServer: process.env.BASE_URL
     ? undefined
     : {
-        // NOT `npm run dev` — that script pipes through tee and pins
-        // the port; invoke next directly with the competition flag set.
-        command: 'npx next dev -p 3200',
+        // v4 P0-5: PRODUCTION server, not dev. Two reasons: (1) the
+        // judge deployment is a production build — the suite must
+        // assert that world; (2) the editor warm-up mount in the
+        // hybrid page sends the dev server into a Turbopack compile
+        // storm (2GB+ RSS), while the prod server serves prebuilt
+        // chunks instantly. CI builds first (npm run build) with the
+        // competition flag exported below, then starts here.
+        command: 'npx next start -p 3200',
         url: 'http://localhost:3200',
         timeout: 180_000,
         reuseExistingServer: true,

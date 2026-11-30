@@ -67,6 +67,9 @@ import {
 import { readFirebaseConfig, probeDeviceModel, subscribeAppCheckState, type AppCheckState } from '@/lib/hybrid/hybrid-service'
 import { getHybridAI, getDeviceRails, getDeviceModel } from '@/lib/hybrid/firebase-client'
 import type { DesignAgentRun } from '@/lib/design-agent/pipeline'
+// v4 P0-5: the SHARED lazy instance — the same loader AppShell mounts,
+// so this warm-up genuinely warms the real mount path.
+import { EditorLazy as Editor } from '@/components/editor/EditorLazy'
 
 // ── tiny local components ─────────────────────────────────────
 
@@ -204,12 +207,21 @@ export default function HybridPage() {
     }
   }, [firebaseReady])
 
-  // ── offline resilience: prefetch the editor chunk on idle ────
+  // ── offline resilience: prefetch the editor subtree eagerly ───
   // The editor is code-split; offline-first UX needs it warm BEFORE
-  // the network drops. requestIdleCallback + dynamic import warms
-  // the chunk with zero impact on first paint.
+  // the network drops. v4 fix (P0-5): idle-time warming of ONE chunk
+  // was not enough — the editor tree lazily loads further chunks
+  // (panels, apps) when it MOUNTS, and offline that second fetch
+  // threw ChunkLoadError (a real crash, not a degradation). Two
+  // changes: (1) warm on mount, not idle, so even a fast "go offline
+  // then open" works; (2) warm the full mount path by rendering the
+  // real editor invisibly for one tick, which pulls every lazily-
+  // imported piece its tree needs, then unmounting it. The editor
+  // keeps its own mount/unmount semantics; this is a pure prefetch.
+  const [warmup, setWarmup] = useState(false)
   useEffect(() => {
     if (typeof window === 'undefined') return
+    // idle-time first pass: the Editor module + its static imports
     const warm = () => {
       import('@/components/editor/Editor').catch(() => undefined)
     }
@@ -218,6 +230,14 @@ export default function HybridPage() {
       return () => (window as unknown as { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(id)
     }
     const t = setTimeout(warm, 2500)
+    return () => clearTimeout(t)
+  }, [])
+  useEffect(() => {
+    // second pass, 400ms in: mount the real tree offscreen so every
+    // lazy chunk inside it (panels, apps registry, canvas bridge) is
+    // fetched while we still have connectivity, then drop it. Fast
+    // enough that a user going offline within seconds is covered.
+    const t = setTimeout(() => setWarmup(true), 400)
     return () => clearTimeout(t)
   }, [])
 
@@ -520,6 +540,10 @@ export default function HybridPage() {
 
   return (
     <div className="min-h-screen bg-background text-foreground">
+      {/* v4 P0-5: offline warm-up — a hidden, brief mount of the real
+          editor tree so every lazily-loaded chunk inside it is fetched
+          while online. Unmounted after ~2s; zero user-visible impact. */}
+      {warmup ? <EditorWarmup onDone={() => setWarmup(false)} /> : null}
       <header className="sticky top-0 z-20 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/75">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
           <div className="flex items-center gap-2">
@@ -1129,6 +1153,26 @@ function BrandKitEditor({
         </Button>
       </div>
       {!valid && <p className="text-xs text-red-500">Colors must be #RRGGBB hex values.</p>}
+    </div>
+  )
+}
+
+
+// ── offline warm-up helper (v4 P0-5) ───────────────────────────
+// Mounts the real Editor subtree offscreen for ~1.2s so its full lazy
+// chunk graph is fetched while connectivity exists, then unmounts.
+// The editor's store starts empty (no designId), so it renders its
+// loading/dashboard path only — no data, no requests, no side effects
+// beyond chunk fetching.
+function EditorWarmup({ onDone }: { onDone: () => void }) {
+  useEffect(() => {
+    const t = setTimeout(onDone, 2_000)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  return (
+    <div aria-hidden style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', pointerEvents: 'none' }}>
+      <Editor />
     </div>
   )
 }

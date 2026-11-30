@@ -63,29 +63,31 @@ test.describe('Canvix Hybrid competition surface', () => {
     await expect(page.getByLabel('Design canvas')).toBeVisible({ timeout: 60_000 })
   })
 
-  test('offline network: deterministic draft + UI remain usable after connectivity drops', async ({ page, context }) => {
-    // Load online (env probing completes), then go offline and use the
-    // no-network paths. The deterministic draft compiles in-browser with
-    // zero AI/network; the editor's lazily-loaded chunk needs one warm
-    // load (documented limitation — first editor open prefetches it).
+  test('v4#offline: the editor OPENS fully offline — crash is a failure, not a pass', async ({ page, context }) => {
+    // v4 review fix: the former spec accepted "canvas OR crash" — a
+    // crash is NOT an acceptable passing condition. The hybrid page
+    // prefetches the editor chunk on idle; we wait for that warm-up,
+    // then go offline BEFORE any draft exists, and require the real
+    // editor canvas to mount.
     await page.goto('/hybrid', { waitUntil: 'domcontentloaded' })
     await expect(page.getByRole('heading', { name: 'Canvix Hybrid' })).toBeVisible({ timeout: 60_000 })
+    // warm the code-split editor subtree while still online: the
+    // hybrid page mounts a hidden editor at ~400ms for ~2s. Wait for
+    // that warm-up window to COMPLETE (offline before it finishes =
+    // cold chunks, a real limitation), THEN cut connectivity.
+    await page.waitForTimeout(3_500)
     await context.setOffline(true)
     await page
       .getByPlaceholder(/Launch poster/i)
       .fill('Poster "Offline Mode" cool palette')
-    // the deterministic draft button stays fully functional offline
     const draft = page.getByRole('button', { name: /deterministic draft \(no ai\)/i })
     await expect(draft).toBeEnabled()
     await draft.click()
-    // Either the editor mounts (chunk already warm) or its boundary
-    // honestly reports the chunk failure — never a hang or fake success.
-    const canvas = page.getByLabel('Design canvas')
-    const crashed = page.getByText(/Something went wrong/i)
-    await Promise.race([
-      canvas.waitFor({ state: 'visible', timeout: 45_000 }),
-      crashed.first().waitFor({ state: 'visible', timeout: 45_000 }),
-    ])
+    // REQUIRED outcome: the real editor mounts. A crash boundary here
+    // fails the spec (that is the point of the fix).
+    await expect(page.getByLabel('Design canvas')).toBeVisible({ timeout: 45_000 })
+    // and the crash boundary must NOT be showing
+    await expect(page.getByText(/Something went wrong/i)).toHaveCount(0)
     await context.setOffline(false)
   })
 
@@ -103,21 +105,57 @@ test.describe('Canvix Hybrid competition surface', () => {
     await expect(page.getByText('1080×1350').first()).toBeVisible({ timeout: 20_000 })
   })
 
-  test('v3#3: the deterministic draft opens WITHOUT any server upload (privacy by default)', async ({ page }) => {
+  test('v4#privacy: a private design NEVER sends content to the server — all methods, all endpoints — and recovers after refresh', async ({ page }) => {
     await page.goto('/hybrid', { waitUntil: 'domcontentloaded' })
     await expect(page.getByRole('heading', { name: 'Canvix Hybrid' })).toBeVisible({ timeout: 60_000 })
-    const uploads: string[] = []
+    // v4 review fix: the former spec watched only POST /api/designs.
+    // This one watches EVERY method against EVERY endpoint that could
+    // carry design content: designs (PUT autosave!), collab SSE/ops/
+    // presence, comments, versions — and flags any request whose BODY
+    // contains design content as a privacy failure.
+    const violations: string[] = []
     page.on('request', (req) => {
-      if (req.method() === 'POST' && req.url().includes('/api/designs')) uploads.push(req.url())
+      const url = req.url()
+      const method = req.method()
+      const contentEndpoints = [
+        '/api/designs/',
+        '/api/collab/',
+        '/api/comments/',
+        '/api/versions/',
+      ]
+      if (contentEndpoints.some((ep) => url.includes(ep))) {
+        // GETs on a private doc are still requests keyed to the design —
+        // but version/collab GETs never carry content OUT; the leak vector
+        // is writes and content-bearing reads keyed to hybrid-* ids.
+        if (method !== 'GET' || url.includes('hybrid-')) {
+          violations.push(`${method} ${url.replace(/^https?:\/\/[^/]+/, '')}`)
+        }
+      }
     })
     await page.getByPlaceholder(/Launch poster/i).fill('Poster "Private Draft" 800x600')
     await page.getByRole('button', { name: /deterministic draft \(no ai\)/i }).click()
     await expect(page.getByLabel('Design canvas')).toBeVisible({ timeout: 60_000 })
-    // no autosave POST may fire for a local-only draft (fix #3)
-    await page.waitForTimeout(2_500)
-    expect(uploads).toHaveLength(0)
-    // and the URL carries the LOCAL hybrid id, not a server id
+    // the URL carries the LOCAL hybrid id, not a server id
     await expect(page).toHaveURL(/\/design\/hybrid-/)
+
+    // MUTATE the design (rename) so dirty → autosave fires, then hold
+    // the window open past both debounce periods (700ms mirror, 1600ms
+    // server autosave) — the old PUT leak would fire exactly here.
+    const nameInput = page.getByLabel(/Design name/i).or(page.locator('input[placeholder="Untitled design"]')).first()
+    await nameInput.fill('Private Draft — edited')
+    await page.waitForTimeout(3_500)
+    expect(violations, `content requests leaked: ${violations.join(', ')}`).toHaveLength(0)
+
+    // the private badge is showing, with the consent door
+    await expect(page.getByText('Private — saved on this device')).toBeVisible()
+
+    // REFRESH: the private design + the edit must recover from IndexedDB
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page.getByLabel('Design canvas')).toBeVisible({ timeout: 60_000 })
+    await expect(page.getByText('Private — saved on this device')).toBeVisible({ timeout: 30_000 })
+    await expect(nameInput).toHaveValue('Private Draft — edited')
+    // still no violations after the reload
+    expect(violations, `content requests leaked after reload: ${violations.join(', ')}`).toHaveLength(0)
   })
 
   test('v3#9: competition build refuses BYO-provider AI routes at the server boundary (403)', async ({ request }) => {
@@ -128,5 +166,56 @@ test.describe('Canvix Hybrid competition surface', () => {
     expect(res.status()).toBe(403)
     const body = (await res.json()) as { error?: string }
     expect(body.error).toContain('Firebase AI Logic')
+  })
+  test('v4#consent: Save to cloud promotes the private design with edits preserved', async ({ page }) => {
+    await page.goto('/hybrid', { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('heading', { name: 'Canvix Hybrid' })).toBeVisible({ timeout: 60_000 })
+    await page.getByPlaceholder(/Launch poster/i).fill('Poster "Consent Flow" 800x600')
+    await page.getByRole('button', { name: /deterministic draft \(no ai\)/i }).click()
+    await expect(page.getByLabel('Design canvas')).toBeVisible({ timeout: 60_000 })
+    await expect(page).toHaveURL(/\/design\/hybrid-/)
+    // edit BEFORE consenting — the promotion must carry this
+    const nameInput = page.getByLabel(/Design name/i).or(page.locator('input[placeholder="Untitled design"]')).first()
+    await nameInput.fill('Consent Flow — final name')
+    await page.waitForTimeout(1_000)
+    // the explicit, consented upload
+    await page.getByRole('button', { name: /Save to cloud/i }).click()
+    // the URL swaps to a real server id and autosave takes over
+    await expect(page).toHaveURL(/\/design\/cmx/, { timeout: 30_000 })
+    await expect(page.getByText('All changes saved')).toBeVisible({ timeout: 30_000 })
+    // the server row carries the EDITED name (local edits preserved)
+    const url = new URL(page.url())
+    const id = url.pathname.split('/').pop() ?? ''
+    const row = await page.request.get(`/api/designs/${id}`)
+    expect(row.ok()).toBe(true)
+    const design = (await row.json()) as { name?: string }
+    expect(design.name).toBe('Consent Flow — final name')
+  })
+
+  test('v4#export: a private design exports while staying private', async ({ page }) => {
+    await page.goto('/hybrid', { waitUntil: 'domcontentloaded' })
+    await expect(page.getByRole('heading', { name: 'Canvix Hybrid' })).toBeVisible({ timeout: 60_000 })
+    const violations: string[] = []
+    page.on('request', (req) => {
+      const url = req.url()
+      if (req.method() !== 'GET' && url.includes('/api/designs')) violations.push(req.url())
+    })
+    await page.getByPlaceholder(/Launch poster/i).fill('Poster "Export Private" 800x600')
+    await page.getByRole('button', { name: /deterministic draft \(no ai\)/i }).click()
+    await expect(page.getByLabel('Design canvas')).toBeVisible({ timeout: 60_000 })
+    // the export menu (TopBar) offers PNG download; the download event
+    // proves a real export pipeline ran WITHOUT any server round-trip
+    const downloadPromise = page.waitForEvent('download', { timeout: 30_000 })
+    await page.getByRole('button', { name: /Download|Export/i }).first().click()
+    // click the PNG entry if a menu opened
+    const png = page.getByRole('menuitem', { name: /png/i }).or(page.getByRole('button', { name: /png/i })).first()
+    try {
+      await png.click({ timeout: 3_000 })
+    } catch {
+      /* some layouts export directly on the button */
+    }
+    const download = await downloadPromise
+    expect(download.suggestedFilename()).toMatch(/\.png$/i)
+    expect(violations, 'export must not write to the server').toHaveLength(0)
   })
 })

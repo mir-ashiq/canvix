@@ -28,9 +28,8 @@ Create/use a Firebase project at <https://console.firebase.google.com>, then:
    NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=YOUR_PROJECT.firebaseapp.com
    NEXT_PUBLIC_FIREBASE_PROJECT_ID=YOUR_PROJECT
    NEXT_PUBLIC_FIREBASE_APP_ID=…
-   # competition deployment ONLY (rules allow debug tokens):
+   # competition deployment ONLY:
    NEXT_PUBLIC_HYBRID_COMPETITION=1
-   NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN=…
    ```
 
    These are public client identifiers (standard Firebase practice), not secrets.
@@ -38,9 +37,9 @@ Create/use a Firebase project at <https://console.firebase.google.com>, then:
 2. **Enable AI Logic**: Firebase console → **AI Logic** (or "AI" in the left rail) → follow the prompts to enable the Gemini API for the project (Gemini Developer API free tier suffices). The guided flow also **enables App Check enforcement for AI Logic** — verify under **Security → App Check → APIs** that the AI Logic row shows "Enforced".
 
 3. **App Check (required by the hackathon rules)**:
-   - console → **App Check** → **Apps** → your web app → register **reCAPTCHA Enterprise** with your site key (create one at <https://www.google.com/recaptcha/admin> — choose reCAPTCHA Enterprise, add your domain) and set `NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY=…`; or
-   - use the **debug provider**: set `NEXT_PUBLIC_FIREBASE_APPCHECK_DEBUG_TOKEN` and register the token under App Check → Apps → *Manage debug tokens*. (The rules explicitly allow debug tokens in submissions.)
-   - for localhost runs without either, the app auto-uses the debug provider and Chrome prints a token to register the same way.
+   - console → **App Check** → **Apps** → your web app → register **reCAPTCHA Enterprise** with your site key (create one at <https://www.google.com/recaptcha/admin> — choose reCAPTCHA Enterprise, add your domain) and set `NEXT_PUBLIC_FIREBASE_APPCHECK_SITE_KEY=…` (a public identifier — safe to embed);
+   - **local development only**: the app auto-uses the debug provider. To register its token in the console (App Check → Apps → *Manage debug tokens*), either paste yours per browser with
+     `localStorage.setItem('FIREBASE_APPCHECK_DEBUG_TOKEN', '<uuid>')`, or leave it unset and let Chrome print a fresh one to register. **The token is never an env var**: `NEXT_PUBLIC_*` values are inlined into the public bundle at build time, so a registered token must never ride the build configuration (v4 review fix).
 
 4. **On-device model (Chrome desktop 139+)**: enable `chrome://flags/#prompt-api-for-gemini-nano-multimodal-input`, restart Chrome, open `/hybrid`, press **Download on-device model** (a user gesture — required by the Prompt API). The download is several hundred MB and stays on the device. Without it, Auto mode simply uses the cloud path (that *is* the hybrid fallback working).
 

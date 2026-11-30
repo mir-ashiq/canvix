@@ -1,6 +1,7 @@
 'use client'
 
 import dynamic from 'next/dynamic'
+import { EditorLazy } from '@/components/editor/EditorLazy'
 import { useEffect } from 'react'
 import { useAppStore } from '@/store/app-store'
 import { Landing } from '@/components/landing/Landing'
@@ -8,17 +9,10 @@ import { Dashboard } from '@/components/dashboard/Dashboard'
 import { ErrorBoundary, DevCrashHook, DevCrashProbe } from '@/components/ErrorBoundary'
 import { readDesignIdFromLocation, isDesignPath, replaceUrl } from '@/lib/design-url'
 
-const Editor = dynamic(() => import('@/components/editor/Editor'), {
-  ssr: false,
-  loading: () => (
-    <div className="h-screen w-full flex items-center justify bg-[#E9EAF0]">
-      <div className="flex flex-col items-center gap-4">
-        <div className="h-10 w-10 rounded-full border-4 border-[#00C4CC] border-t-transparent animate-spin" />
-        <p className="text-sm text-muted-foreground font-medium">Loading editor…</p>
-      </div>
-    </div>
-  ),
-})
+// v4 P0-5: the shared lazy instance (src/components/editor/EditorLazy.tsx).
+// ONE loader for every mount site — including the hybrid page's offline
+// warm-up — so a warmed chunk is a warmable mount.
+const Editor = EditorLazy
 
 // v0.35 hybrid (#BuildHybridAI): the competition surface. Dynamic for
 // the same reason as the editor — it pulls the Firebase SDK and the

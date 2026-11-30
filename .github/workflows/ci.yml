@@ -19,7 +19,15 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    # v4 review fix: the hackathon branch is a CI-gated line of its own —
+    # pushes to it must run the FULL pipeline (e2e included). The former
+    # `branches: [main]` filter meant hackathon-branch pushes never
+    # triggered this workflow at all; the PR page then only showed the
+    # pull_request-event run, where e2e is deliberately excluded — which
+    # read as "e2e skipped" on a green workflow. Now every push to either
+    # branch runs the browser suite, and the e2e job's `if:` (push or
+    # workflow_dispatch only) stays consistent with that.
+    branches: [main, hackathon/google-hybrid-ai]
   workflow_dispatch:
 
 concurrency:

@@ -11,13 +11,11 @@ import {
   RotateCcw,
   ChevronDown,
   Presentation,
-  Instagram,
   Printer,
   BadgeCheck,
   Video,
   Square,
   FileImage,
-  Github,
   Shield,
   LayoutGrid,
   LayoutTemplate,
@@ -41,6 +39,7 @@ import {
   FileSpreadsheet,
   Loader2,
 } from 'lucide-react'
+import { Instagram, Github } from '@/components/icons/BrandIcons'
 import { useAppStore } from '@/store/app-store'
 import { useEditorStore } from '@/store/editor-store'
 import { Logo } from '@/components/logo'

@@ -14,6 +14,10 @@ Free & open-source graphic design tool — a community-built [Canva](https://can
 
 [Become a sponsor](https://github.com/sponsors/mir-ashiq) · [Contribute to Canvix](CONTRIBUTING.md)
 
+### 💜 Sponsors
+
+<a href="https://www.coderabbit.ai"><img src=".github/assets/coderabbit-logo.svg" width="220" alt="CodeRabbit — AI code review" /></a>
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-00C4CC.svg)](LICENSE)
 [![CI](https://github.com/mir-ashiq/canvix/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mir-ashiq/canvix/actions/workflows/ci.yml)
 [![Next.js](https://img.shields.io/badge/Next.js%2016-black?logo=next.js)](https://nextjs.org)

@@ -1,7 +1,8 @@
 'use client'
 
 import { useMemo, useState } from 'react'
-import { Square, Circle, Triangle, Star, Minus, ArrowRight, MoveHorizontal, Search, Hexagon, Frame, Youtube, MapPin, Link2 } from 'lucide-react'
+import { Square, Circle, Triangle, Star, Minus, ArrowRight, MoveHorizontal, Search, Hexagon, Frame, MapPin, Link2 } from 'lucide-react'
+import { Youtube } from '@/components/icons/BrandIcons'
 import { GRAPHICS, STICKER_GROUPS } from '@/lib/editor-utils'
 import { EMOJI_STICKERS, STICKER_PACKS, VECTOR_STICKER_COUNT } from '@/lib/stickers'
 import { polygonPoints, starPointsEx, ptsToSvg } from '@/lib/shapes'

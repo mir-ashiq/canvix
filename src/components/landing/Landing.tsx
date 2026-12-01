@@ -3,7 +3,6 @@
 import { useState } from 'react'
 import {
   ArrowRight,
-  Github,
   Shapes,
   Type,
   Image as ImageIcon,
@@ -14,7 +13,6 @@ import {
   Palette,
   Undo2,
   Presentation,
-  Instagram,
   Printer,
   Video,
   BadgeCheck,
@@ -26,6 +24,7 @@ import {
   ChevronDown,
   Check,
 } from 'lucide-react'
+import { Github, Instagram } from '@/components/icons/BrandIcons'
 import { useAppStore } from '@/store/app-store'
 import { Logo } from '@/components/logo'
 import { Button } from '@/components/ui/button'

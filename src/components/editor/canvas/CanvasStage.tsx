@@ -849,10 +849,15 @@ export default function CanvasStage() {
           <Layer ref={layerRef}>
             <Rect x={pan.x} y={pan.y} width={pw * zoom} height={ph * zoom} {...bgProps} name="page-bg" />
             <Group x={pan.x} y={pan.y} scaleX={zoom} scaleY={zoom}>
-              {/* v0.18 (Wave 3): grid overlay — under the elements, never exported */}
-              {gridLines.map((l, i) => (
-                <Line key={i} points={[l.x1, l.y1, l.x2, l.y2]} stroke="#B3B6C4" strokeWidth={1 / zoom} listening={false} perfectDrawEnabled={false} />
-              ))}
+              {/* v0.18 (Wave 3): grid overlay — under the elements, never
+                  exported. v0.31.4 (issue #128): the named group lets
+                  captureStage() hide the grid for thumbnails/raster
+                  exports instead of baking it into them */}
+              <Group name="grid" listening={false}>
+                {gridLines.map((l, i) => (
+                  <Line key={i} points={[l.x1, l.y1, l.x2, l.y2]} stroke="#B3B6C4" strokeWidth={1 / zoom} listening={false} perfectDrawEnabled={false} />
+                ))}
+              </Group>
               {page.elements.map((el) => (
                 <ElementNode
                   key={el.id}

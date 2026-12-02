@@ -35,6 +35,14 @@ function nextFrame(): Promise<void> {
 /**
  * Capture the current stage page as a dataURL, cropped & clipped to the page
  * bounds at the given output scale. Must be called while the desired page is shown.
+ *
+ * v0.31.4 (issue #128): captures the ELEMENTS layer only — the stage
+ * canvas also carries the interaction layer (Transformer handles,
+ * selection border, snap guides, marquee), which used to end up in
+ * Recent-designs thumbnails and raster exports whenever they were
+ * visible at capture time. The grid overlay (a named group inside the
+ * elements layer, beneath the artwork) is hidden for the duration of
+ * the capture and restored right after.
  */
 export async function captureStage(opts: {
   pixelScale: number
@@ -54,24 +62,33 @@ export async function captureStage(opts: {
   // clip the elements layer to the page rect (in stage/screen coords)
   const prevClip = layer.clip()
   layer.clip({ x: rect.x, y: rect.y, width: rect.width, height: rect.height })
-  layer.batchDraw()
-  await nextFrame()
 
-  const url = stage.toDataURL({
-    x: rect.x,
-    y: rect.y,
-    width: rect.width,
-    height: rect.height,
-    pixelRatio: opts.pixelScale / zoom,
-    mimeType: opts.mimeType ?? 'image/png',
-    quality: opts.quality ?? 0.92,
-  })
-
-  // restore clip state
-  if (prevClip) layer.clip(prevClip)
-  else layer.clip(null)
+  // hide the grid for the capture (restored below, whatever happens)
+  const grid = layer.findOne('.grid')
+  const gridWasVisible = grid ? grid.visible() : false
+  if (grid && gridWasVisible) grid.visible(false)
   layer.batchDraw()
-  return url
+  try {
+    await nextFrame()
+
+    const url = layer.toDataURL({
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+      pixelRatio: opts.pixelScale / zoom,
+      mimeType: opts.mimeType ?? 'image/png',
+      quality: opts.quality ?? 0.92,
+    })
+
+    return url
+  } finally {
+    // restore clip + grid state
+    if (prevClip) layer.clip(prevClip)
+    else layer.clip(null)
+    if (grid && gridWasVisible) grid.visible(true)
+    layer.batchDraw()
+  }
 }
 
 /** Small thumbnail capture (max ~360px wide). */

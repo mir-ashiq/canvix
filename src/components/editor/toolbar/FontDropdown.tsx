@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Search, ChevronDown, SlidersHorizontal, Star, Upload, Trash2 } from 'lucide-react'
 import { FONTS } from '@/lib/editor-utils'
-import { ensureFontLoaded, loadCustomFonts, type CustomFont } from '@/lib/fonts/loader'
+import { ensureFontLoaded, loadCustomFonts, loadSiteFonts, type CustomFont, type SiteFontFace } from '@/lib/fonts/loader'
 import { cn } from '@/lib/utils'
 
 interface FontDropdownProps {
@@ -21,9 +21,15 @@ export function FontDropdown({ value, onChange }: FontDropdownProps) {
   const ref = useRef<HTMLDivElement>(null)
   const [cat, setCat] = useState<string>('All')
   const [custom, setCustom] = useState<CustomFont[]>([])
+  // v0.31.4 (issue #127): operator-registered site fonts
+  const [site, setSite] = useState<SiteFontFace[]>([])
   const fileRef = useRef<HTMLInputElement>(null)
 
-  const cats = useMemo(() => (custom.length ? ['All', 'custom', 'sans', 'serif', 'display', 'handwriting', 'mono'] : ['All', 'sans', 'serif', 'display', 'handwriting', 'mono']), [custom.length])
+  const cats = useMemo(
+    () =>
+      ['All', ...(site.length ? ['site'] : []), ...(custom.length ? ['custom'] : []), 'sans', 'serif', 'display', 'handwriting', 'mono'],
+    [site.length, custom.length],
+  )
 
   // the selected family must render in its own typeface
   useEffect(() => {
@@ -34,7 +40,11 @@ export function FontDropdown({ value, onChange }: FontDropdownProps) {
     () => custom.map((f) => ({ family: f.family, label: f.family, weights: '400,700', category: 'custom' as const })),
     [custom]
   )
-  const allFonts = useMemo(() => [...customEntries, ...FONTS], [customEntries])
+  const siteEntries = useMemo(
+    () => site.map((f) => ({ family: f.family, label: f.family, weights: Object.keys(f.weights).join(','), category: 'site' as const })),
+    [site]
+  )
+  const allFonts = useMemo(() => [...siteEntries, ...customEntries, ...FONTS], [siteEntries, customEntries])
 
   const list = useMemo(
     () =>
@@ -49,6 +59,8 @@ export function FontDropdown({ value, onChange }: FontDropdownProps) {
   const refreshCustom = async () => {
     const fonts = await loadCustomFonts()
     setCustom(fonts)
+    const siteFonts = await loadSiteFonts()
+    setSite(siteFonts)
   }
 
   const toggle = () => {

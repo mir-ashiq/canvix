@@ -109,7 +109,13 @@ const defaultLookupUrl = async (family: string, weight: number, italic: boolean)
     )
     if (!res.ok) return null
     const data = (await res.json()) as { url?: string }
-    return typeof data.url === 'string' && data.url.startsWith('https://fonts.gstatic.com/') ? data.url : null
+    // v0.31.4 (issue #127): site fonts resolve to a same-origin
+    // /api/fonts/site/<file> URL (operator-registered families); the
+    // gstatic prefix stays the only other accepted answer
+    return typeof data.url === 'string' &&
+      (data.url.startsWith('https://fonts.gstatic.com/') || data.url.startsWith('/api/fonts/site/'))
+      ? data.url
+      : null
   } catch {
     return null
   }

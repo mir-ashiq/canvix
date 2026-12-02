@@ -59,14 +59,23 @@ export function ensureFontLoaded(family: string): void {
  */
 export function ensureDocumentFonts(pages: PageData[] | undefined): void {
   if (!pages?.length) return
+  let sawNonCatalog = false
   for (const page of pages) {
     for (const el of page.elements ?? []) {
       if (el.type === 'text') {
         const family = (el as { fontFamily?: string }).fontFamily
-        if (family) ensureFontLoaded(family)
+        if (family) {
+          ensureFontLoaded(family)
+          // v0.31.4 (issue #127): families outside the Google catalog
+          // may be operator-registered site fonts — register them so
+          // the canvas renders the real faces (fire-and-forget; the
+          // redraw broadcast fires when faces settle)
+          if (!PRELOADED_FONTS.has(family) && !FONTS.some((f) => f.family === family)) sawNonCatalog = true
+        }
       }
     }
   }
+  if (sawNonCatalog) void loadSiteFonts()
 }
 
 // ── custom (uploaded) fonts ───────────────────────────────────
@@ -111,6 +120,75 @@ export async function loadCustomFonts(): Promise<CustomFont[]> {
     const fonts = (await res.json()) as { fonts?: CustomFont[] }
     await Promise.allSettled((fonts.fonts ?? []).map((f) => registerCustomFont(f)))
     return fonts.fonts ?? []
+  } catch {
+    return []
+  }
+}
+
+// ── site fonts (v0.31.4, issue #127) ─────────────────────────
+// Operator-registered families served from CANVIX_CUSTOM_FONTS via
+// /api/fonts/site — same pipeline as uploaded fonts (FontFace
+// registration + redraw broadcast), but per-weight files and a
+// manifest-shaped list. ensureFontLoaded stays Google-only; site
+// families register through here (FontDropdown open, document open).
+
+export interface SiteFontFace {
+  family: string
+  category: string
+  /** weight → file name inside the operator directory */
+  weights: Record<string, string>
+}
+
+const siteRegistered = new Map<string, Promise<void>>()
+let siteList: SiteFontFace[] | null = null
+
+export function siteFontUrl(file: string): string {
+  return `/api/fonts/site/${encodeURIComponent(file)}`
+}
+
+async function registerSiteWeight(family: string, weight: string, file: string): Promise<void> {
+  const res = await fetch(siteFontUrl(file))
+  if (!res.ok) throw new Error(`site font fetch failed (${res.status})`)
+  const buf = await res.arrayBuffer()
+  const face = new FontFace(family, buf, {
+    weight: weight === 'normal' ? '400' : weight === 'bold' ? '700' : weight,
+  })
+  await face.load()
+  document.fonts.add(face)
+}
+
+/**
+ * Fetch the site font list and register every weight face. Idempotent:
+ * the list is cached and each family|weight registers once; failures
+ * clear their slot so a later call can retry. Empty array when the
+ * deployment registers no site fonts (or on SSR).
+ */
+export async function loadSiteFonts(): Promise<SiteFontFace[]> {
+  if (typeof window === 'undefined') return []
+  if (siteList) return siteList
+  try {
+    const res = await fetch('/api/fonts/site', { cache: 'no-store' })
+    if (!res.ok) return []
+    const data = (await res.json()) as { fonts?: SiteFontFace[] }
+    siteList = data.fonts ?? []
+    await Promise.allSettled(
+      (siteList ?? []).flatMap((f) =>
+        Object.entries(f.weights).map(([w, file]) => {
+          const key = `${f.family}|${w}`
+          const existing = siteRegistered.get(key)
+          if (existing) return existing
+          const p = registerSiteWeight(f.family, w, file)
+            .then(() => broadcastFontsLoaded())
+            .catch((err: unknown) => {
+              siteRegistered.delete(key)
+              throw err
+            })
+          siteRegistered.set(key, p)
+          return p
+        }),
+      ),
+    )
+    return siteList
   } catch {
     return []
   }

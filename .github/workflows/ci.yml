@@ -164,6 +164,13 @@ jobs:
       - name: Run Playwright plugins suite (CANVIX_PLUGINS=1)
         run: npx playwright test -c playwright.plugins.config.ts
 
+      # v0.31.4 (issue #127): the site-fonts acceptance suite — a
+      # second dev server with CANVIX_CUSTOM_FONTS pointing at the
+      # checked-in fixture manifest (tests/fixtures/fonts-site), so
+      # the full registry → routes → dropdown → FontFace path runs.
+      - name: Run Playwright site-fonts suite (CANVIX_CUSTOM_FONTS)
+        run: npx playwright test -c playwright.site-fonts.config.ts
+
       # v0.15 (R6): the stock-video acceptance suite — a second dev
       # server keyed to a LOCAL MOCK Pexels API (tests/stock-video/
       # mock-provider.mjs serves real ffmpeg-generated renditions),

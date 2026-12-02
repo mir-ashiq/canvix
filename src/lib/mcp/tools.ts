@@ -8,6 +8,7 @@ import type { NextRequest } from 'next/server'
 import { db } from '@/lib/db'
 import { safeFetch } from './ssrf-guard'
 import { FONTS } from '@/lib/editor-utils'
+import { getSiteFonts } from '@/lib/fonts/site-fonts'
 import { isImageFilterId } from '@/lib/image-filters'
 import { exportPageToSVG } from '@/lib/svg-export'
 import { magicAnimatePage, clearPageAnimations } from '@/lib/animations'
@@ -1330,10 +1331,26 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
 
   const listFonts: ToolDef = {
     name: 'list_fonts',
-    description: 'List the font families available in the editor (use with add_text / update_element).',
+    description: 'List the font families available in the editor (use with add_text / update_element). Google-catalog families plus, on self-hosted deployments, the operator-registered site fonts (CANVIX_CUSTOM_FONTS).',
     inputSchema: { type: 'object', properties: {} },
     handler: async () => {
-      return ok({ count: FONTS.length, fonts: FONTS.map((f) => (typeof f === "string" ? f : f.family)) })
+      // v0.31.4 (issue #127): operator-registered site fonts surface
+      // here too — agents designing for a brand can pick them
+      const site = await getSiteFonts()
+      return ok({
+        count: FONTS.length + site.length,
+        fonts: FONTS.map((f) => (typeof f === 'string' ? f : f.family)),
+        ...(site.length
+          ? {
+              siteFonts: site.map((f) => ({
+                family: f.family,
+                category: f.category,
+                weights: Object.keys(f.weights).join(','),
+                source: 'operator-registered (CANVIX_CUSTOM_FONTS) — renders in the editor and embeds in PDF exports',
+              })),
+            }
+          : {}),
+      })
     },
   }
 

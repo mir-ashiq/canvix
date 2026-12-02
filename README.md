@@ -947,7 +947,7 @@ HTTP servers) — with a personal token:
 | Export | `export_design` (svg / png / json) |
 | Lifecycle | `delete_design` (trash by default, `permanent: true` incl. version snapshots — clean up automated drafts) |
 | Collaborate | `comment_on_design`, `list_comments` |
-| Reference | `list_fonts` |
+| Reference | `list_fonts` (Google catalog + operator-registered site fonts on self-hosted — [`CANVIX_CUSTOM_FONTS`](docs/DOCKER.md#custom-site-fonts-canvix_custom_fonts)) |
 
 Every write tool validates and clamps its arguments (hex colors, coordinates,
 font whitelists, size caps) and appends a `pages:replace` event to the design's

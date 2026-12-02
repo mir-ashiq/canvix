@@ -21,6 +21,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 import { parseTtfUrlFromCss2 } from '@/lib/pdf/fonts'
+import { pickWeight, siteFontByFamily } from '@/lib/fonts/site-fonts'
 
 const LEGACY_UA =
   'Mozilla/5.0 (Linux; U; Android 2.2; en-us; DROID2 GLOBAL Build/S273) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1'
@@ -35,6 +36,30 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 
   if (!family || family.length > 40 || !FAMILY_RE.test(family) || !WEIGHTS.has(weight)) {
     return NextResponse.json({ error: 'invalid request' }, { status: 400 })
+  }
+
+  // v0.31.4 (issue #127): site fonts resolve FIRST — an operator-
+  // registered family embeds from local files (same-origin URL) and
+  // never touches Google. Only true .ttf files embed: the PDF subsetter
+  // is a TrueType/glyf engine, so otf/woff/woff2 manifest entries are
+  // skipped here and the client ladder falls back to std-14 honestly.
+  const site = await siteFontByFamily(family)
+  if (site) {
+    const hit = pickWeight(site, weight)
+    if (hit && hit.file.toLowerCase().endsWith('.ttf')) {
+      return NextResponse.json(
+        { url: `/api/fonts/site/${hit.file}`, family, weight: Number(hit.weight), italic: false, source: 'site' },
+        {
+          status: 200,
+          // operator files are immutable per manifest touch — cache hard
+          headers: { 'Cache-Control': 'public, max-age=86400' },
+        },
+      )
+    }
+    // a non-TTF (or weightless) site family: fall through to the
+    // Google ladder? No — the family is NOT a Google family; a gstatic
+    // 404 would just add a wasted round trip. Answer 404 directly.
+    return NextResponse.json({ error: 'no truetype face' }, { status: 404 })
   }
 
   const axis = italic ? `ital,wght@1,${weight}` : `wght@${weight}`

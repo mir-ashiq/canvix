@@ -82,10 +82,56 @@ hide, no stock keys means those rails hide, everything else works.
 | `CANVIX_RATE_LIMITS` | no | `off` when a proxy in front already throttles |
 | `CANVIX_RUN_MIGRATIONS` | no (`0` to skip) | Multi-replica deploys where a separate job owns migrations |
 | `CANVIX_TEMPLATE_SYNC` | no (`0` to skip) | Operators who curate the template library by hand |
+| `CANVIX_CUSTOM_FONTS` | no | Directory of operator-registered site fonts (see below) |
 
 Full variable reference with defaults and interplay:
 [`.env.example`](../.env.example) (the non-Docker path's annotated
 reference — same variables).
+
+### Custom site fonts (`CANVIX_CUSTOM_FONTS`)
+
+Self-hosted operators can register locally hosted fonts — brand
+families, licensed faces, air-gapped-foundry files — with one
+container-mount and a manifest. Registered families:
+
+- appear in the editor font dropdown under a **site** section and
+  render on the canvas,
+- are listed by the `list_fonts` MCP tool (so agents can design
+  with them),
+- **embed into vector PDF exports** (`.ttf` files — the PDF
+  subsetter is a TrueType engine; `.otf`/`.woff`/`.woff2` render in
+  the editor but export falls back honestly to the standard-14
+  faces).
+
+```yaml
+# docker-compose.yml — mount the directory and point the env at it
+services:
+  app:
+    environment:
+      CANVIX_CUSTOM_FONTS: /app/site-fonts
+    volumes:
+      - ./site-fonts:/app/site-fonts:ro
+```
+
+The directory holds a `fonts.json` manifest and the files it names:
+
+```json
+[
+  {
+    "family": "Acme Corp Sans",
+    "category": "sans",
+    "weights": { "400": "acme-regular.ttf", "700": "acme-bold.ttf" }
+  }
+]
+```
+
+`category` is one of `sans | serif | display | handwriting | mono`
+(defaults to `sans`). File names must be plain
+`[A-Za-z0-9._-]` basenames — only files named in the manifest are
+ever served (`/api/fonts/site/<file>`, immutable cache headers).
+Malformed manifest entries are skipped with a server-side warning;
+touch `fonts.json` or restart to pick up changes. Only register
+fonts you are licensed to serve.
 
 ### Using your own database
 

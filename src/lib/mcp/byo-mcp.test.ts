@@ -339,3 +339,38 @@ describe('delete_design — trash, permanent and scope', () => {
     expect(again.parsed._raw).toContain('was not found')
   })
 })
+
+// ── 6. list_fonts + site fonts (v0.31.4, issue #127) ─────────
+// Operator-registered families (CANVIX_CUSTOM_FONTS) surface in
+// list_fonts; agents designing for a brand can pick them. Without
+// the env, the answer is unchanged (no siteFonts key).
+describe('list_fonts — site fonts exposure', () => {
+  it('lists operator-registered families with their weights', async () => {
+    const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs')
+    const { tmpdir } = await import('node:os')
+    const path = await import('node:path')
+    const dir = mkdtempSync(path.join(tmpdir(), 'mcp-site-fonts-'))
+    process.env.CANVIX_CUSTOM_FONTS = dir
+    try {
+      writeFileSync(
+        path.join(dir, 'fonts.json'),
+        JSON.stringify([{ family: 'Acme Corp Sans', category: 'serif', weights: { '400': 'a.ttf', '700': 'b.ttf' } }]),
+      )
+      const res = await callTool('list_fonts', {})
+      expect(res.parsed.count).toBeGreaterThan(0)
+      expect(res.parsed.siteFonts).toEqual([
+        expect.objectContaining({ family: 'Acme Corp Sans', category: 'serif', weights: '400,700' }),
+      ])
+    } finally {
+      delete process.env.CANVIX_CUSTOM_FONTS
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('omits siteFonts entirely when none are registered', async () => {
+    delete process.env.CANVIX_CUSTOM_FONTS
+    const res = await callTool('list_fonts', {})
+    expect(res.parsed.siteFonts).toBeUndefined()
+    expect(res.parsed.count).toBeGreaterThan(100)
+  })
+})

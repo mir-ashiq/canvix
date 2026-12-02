@@ -304,6 +304,21 @@ keeps the stored key for that id; `providers: null` clears the table.
 `ai-test` body: `{}` probes the resolved text slot; `{ providerId }`
 probes that provider; `model` overrides the model for the probe.
 
+
+## 4b. Operator-registered site fonts (v0.31.4)
+
+The admin console has no font-upload surface by design: fonts are a
+**deployment-level** concern (licensing, reproducibility, air-gapped
+instances). Operators register families by mounting a directory of
+font files + a `fonts.json` manifest and pointing
+`CANVIX_CUSTOM_FONTS` at it. Registered families appear in the
+editor font dropdown (site section), in the `list_fonts` MCP tool,
+and embed into vector PDF exports when they are `.ttf`. The full
+contract (manifest shape, traversal guard, format caveats) lives in
+[`docs/DOCKER.md` → "Custom site fonts"](DOCKER.md#custom-site-fonts-canvix_custom_fonts).
+Per-user uploads remain the separate `/api/fonts/custom` system
+(Media table, user quota).
+
 ## 5. Dependency & design decisions — on record
 
 - **D1 — zero new dependencies.** Prisma models for storage

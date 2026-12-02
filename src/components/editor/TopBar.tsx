@@ -75,6 +75,30 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
         <Home size={19} />
       </Button>
 
+      {/* v0.31.4 (issue #126): the save state is a STATUS REGION in the
+          shared toolbar — it used to sit inside the design-name branch,
+          so selecting a layer swapped in the context toolbar and hid the
+          only save feedback while autosave ran */}
+      <span
+        aria-live="polite"
+        data-testid="save-status"
+        className="hidden md:inline-flex items-center gap-1 text-xs text-white/85 shrink-0"
+      >
+        {saving ? (
+          <>
+            <Loader2 size={12} className="animate-spin" /> Saving…
+          </>
+        ) : dirty ? (
+          <>
+            <Cloud size={12} /> Unsaved
+          </>
+        ) : savedAt ? (
+          <>
+            <Check size={12} /> All changes saved
+          </>
+        ) : null}
+      </span>
+
       {hasSelection ? (
         /* context toolbar occupies the middle (desktop only; mobile gets the bottom bar) */
         <div className="hidden md:flex flex-1 min-w-0 overflow-hidden">
@@ -165,7 +189,9 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
         </DropdownMenuContent>
       </DropdownMenu>
 
-      {/* title + save state */}
+      {/* title — the save state lives in the shared status region
+          above (issue #126); this branch only renders when nothing
+          is selected */}
       <div className="flex items-center gap-2 min-w-0 ml-1">
         <input
           value={name}
@@ -177,21 +203,6 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
           maxLength={80}
           placeholder="Untitled design"
         />
-        <span className="hidden md:inline-flex items-center gap-1 text-xs text-white/85 shrink-0">
-          {saving ? (
-            <>
-              <Loader2 size={12} className="animate-spin" /> Saving…
-            </>
-          ) : dirty ? (
-            <>
-              <Cloud size={12} /> Unsaved
-            </>
-          ) : savedAt ? (
-            <>
-              <Check size={12} /> All changes saved
-            </>
-          ) : null}
-        </span>
       </div>
       </>
       )}

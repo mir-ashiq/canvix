@@ -169,3 +169,32 @@ test('Ctrl+S acknowledges before claiming "Design saved"', async ({ page }) => {
   held.release()
   await expect(page.getByText('Design saved')).toBeVisible({ timeout: 10_000 })
 })
+
+// ── v0.31.4 (issue #126): the save indicator is a STATUS REGION in
+// the shared topbar — selecting a layer used to swap in the context
+// toolbar and hide Unsaved/Saving…/All changes saved for the whole
+// time the layer stayed selected
+test('save status stays visible while a layer is selected (issue #126)', async ({ page }) => {
+  const designId = await createDesign(page)
+  await openEditor(page, designId)
+  await page.waitForTimeout(1_200)
+
+  const status = page.getByTestId('save-status')
+
+  // move the rect and LEAVE it selected — the context toolbar now
+  // occupies the topbar middle
+  await dragRect(page, 60, 40)
+  await expect(page.getByLabel('Selected element common controls')).toBeVisible({ timeout: 10_000 })
+  await expect(status, 'the status region renders while a layer is selected').toBeVisible()
+
+  // autosave runs with the selection still active: the region must
+  // progress to All changes saved with NO deselect in between (the
+  // reporter had to deselect to see the state at all)
+  await expect(status).toContainText('All changes saved', { timeout: 20_000 })
+  await expect(page.getByLabel('Selected element common controls'), 'still selected — never deselected').toBeVisible()
+
+  // and the move persisted (the region move regressed nothing)
+  const doc = await (await page.request.get(`/api/designs/${designId}`)).json() as { pages: { elements: { id: string; x: number }[] }[] }
+  const r1 = doc.pages[0].elements.find((e) => e.id === 'r1')!
+  expect(r1.x, 'the move really saved').not.toBe(440)
+})

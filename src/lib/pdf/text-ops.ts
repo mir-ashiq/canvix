@@ -22,6 +22,7 @@
 
 import type { AnyElement, ChartElement, EmbedElement, TableElement, TextElement, TextSpan } from '@/lib/types'
 import { chartPrimitives } from '@/lib/chart-geometry'
+import { approxTextWidth } from '@/lib/text-width'
 import { hostOf } from '@/lib/v06-geometry'
 import { layoutRichLines, normalizeSpans, resolveSpanStyle, type MeasureText, type SpanMeasureStyle } from '@/lib/rich-text'
 import { fitFontSize } from '@/lib/text-fit'
@@ -92,9 +93,10 @@ export function createFakeTextIo(charWidth = 0.5): TextIo {
   }
 }
 
-/** Canvas-backed IO (the export path). Falls back to the same
- * 0.55 × fontSize approximation the other renderers use when no
- * 2D context exists. */
+/** Canvas-backed IO (the export path). Falls back to the shared
+ *  script-aware approximation the other renderers use when no 2D
+ *  context exists — Latin at the historical 0.55 × fontSize average,
+ *  Hangul/CJK at their real advances (v0.31.2, issue #88 rough edge 3). */
 export function createBrowserTextIo(): TextIo {
   let ctx: CanvasRenderingContext2D | null | undefined
   const fontOf = (style: SpanMeasureStyle): string =>
@@ -111,7 +113,7 @@ export function createBrowserTextIo(): TextIo {
   }
   const measure: MeasureText = (text, style) => {
     const c = getCtx()
-    if (!c) return Array.from(text).length * (style.fontSize * 0.55 + style.letterSpacing)
+    if (!c) return approxTextWidth(text, style.fontSize, style.letterSpacing)
     c.font = fontOf(style)
     return c.measureText(text).width + style.letterSpacing * Array.from(text).length
   }
@@ -522,8 +524,10 @@ export class PdfFontRegistry {
     // decorations — Konva's exact geometry (y-down → flipped)
     if (spec.underline || spec.strike) {
       const th = spec.fontSize / 15
-      const count = Array.from(spec.text).length
-      const w = spec.width ?? count * spec.fontSize * 0.55 + (spec.letterSpacing ?? 0) * count
+      // v0.31.2 (issue #88, re3): script-aware fallback width —
+      // underlines/strikes on Hangul/CJK text now span the glyphs
+      // instead of stopping halfway (Latin unchanged at 0.55 em/char)
+      const w = spec.width ?? approxTextWidth(spec.text, spec.fontSize, spec.letterSpacing ?? 0)
       if (spec.underline) {
         const y = spec.y + Math.round(spec.fontSize / 4)
         ops.push(`${color} rg ${pdfNum(spec.x)} ${pdfNum(spec.pageH - y - th / 2)} ${pdfNum(w)} ${pdfNum(th)} re f`)

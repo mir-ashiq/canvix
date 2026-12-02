@@ -31,6 +31,7 @@ import type {
 } from '@/lib/types'
 import { svgImageFilterParts } from '@/lib/image-filters'
 import { chartPrimitives } from '@/lib/chart-geometry'
+import { approxTextWidth } from '@/lib/text-width'
 import { arcForCurve, embedLayout, frameClipPathD, hostOf, tableGeometry, youtubeThumbUrl } from '@/lib/v06-geometry'
 import { layoutRichLines, normalizeSpans } from '@/lib/rich-text'
 import type { PluginElement } from '@/lib/types'
@@ -187,11 +188,15 @@ function measureText(text: string, fontFamily: string, fontSize: number, bold: b
       const canvas = document.createElement('canvas')
       measureCtx = canvas.getContext('2d')
     }
-    if (!measureCtx) return text.length * fontSize * 0.55
+    // v0.31.2 (issue #88, rough edge 3): the font-less fallback is
+    // script-aware — Latin keeps the historical 0.55 × fontSize
+    // average, Hangul/CJK get their real advances, so SSR-wrapped
+    // Korean text no longer overflows its box
+    if (!measureCtx) return approxTextWidth(text, fontSize)
     measureCtx.font = `${bold ? '700' : '400'} ${fontSize}px ${fontFamily}`
     return measureCtx.measureText(text).width
   } catch {
-    return text.length * fontSize * 0.55
+    return approxTextWidth(text, fontSize)
   }
 }
 

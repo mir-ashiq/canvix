@@ -1,4 +1,5 @@
 import type { TextAlign, TextElement, TextSpan } from './types'
+import { approxTextWidth } from './text-width'
 
 // ─────────────────────────────────────────────────────────────
 // v0.15 (R1): rich text — per-span styling on the text element.
@@ -575,8 +576,11 @@ let canvasCtx: CanvasRenderingContext2D | null = null
 /**
  * Canvas-2d measure with the codebase's graceful fallback (the
  * svg-export measureText pattern): when no 2d context exists
- * (SSR, jsdom without the canvas API) fall back to the
- * 0.55 × fontSize per-character approximation.
+ * (SSR, jsdom without the canvas API) fall back to the shared
+ * script-aware per-character approximation — Latin stays at the
+ * historical 0.55 × fontSize average; Hangul/CJK glyphs get their
+ * real advances (v0.31.2, issue #88 rough edge 3), so Korean text
+ * wrapped by the fallback no longer overflows its box.
  */
 export function createCanvasMeasure(): MeasureText {
   return (text, style) => {
@@ -585,11 +589,11 @@ export function createCanvasMeasure(): MeasureText {
         const canvas = document.createElement('canvas')
         canvasCtx = canvas.getContext('2d')
       }
-      if (!canvasCtx) return text.length * style.fontSize * 0.55 + style.letterSpacing * text.length
+      if (!canvasCtx) return approxTextWidth(text, style.fontSize, style.letterSpacing)
       canvasCtx.font = `${style.italic ? 'italic ' : ''}${style.bold ? 700 : 400} ${style.fontSize}px ${style.fontFamily}`
       return canvasCtx.measureText(text).width + style.letterSpacing * text.length
     } catch {
-      return text.length * style.fontSize * 0.55 + style.letterSpacing * text.length
+      return approxTextWidth(text, style.fontSize, style.letterSpacing)
     }
   }
 }

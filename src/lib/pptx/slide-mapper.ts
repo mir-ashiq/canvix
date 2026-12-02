@@ -34,6 +34,7 @@ import type {
 import { normalizeSpans } from '@/lib/rich-text'
 import { polygonPoints, starPointsEx, stretchPts, type Pt } from '@/lib/shapes'
 import { fitFontSize } from '@/lib/text-fit'
+import { approxTextWidth } from '@/lib/text-width'
 import { emu, centerAfterRotation, parseColor, solidFill, strokeLn, xesc } from './xml-helpers'
 import { isSfxId } from '@/lib/assets/sfx-pack'
 import { timingXml, transitionXml, type AnimatedShape } from './transitions'
@@ -338,12 +339,15 @@ function textXml(t: TextElement, id: number, ctx: SlideMapContext): string | nul
 }
 
 /** A canvas text measurer — the same shape svg-export's uses
- *  (letterSpacing folded in so the search sees canvas widths). */
+ *  (letterSpacing folded in so the search sees canvas widths).
+ *  v0.31.2 (issue #88, rough edge 3): the font-less fallback is
+ *  script-aware — Latin keeps this module's historical 0.6 × fontSize
+ *  average, Hangul/CJK get their real advances. */
 let measureCtx: CanvasRenderingContext2D | null = null
 function measure(text: string, fontFamily: string, fontSize: number, bold: boolean): number {
-  if (typeof document === 'undefined') return text.length * fontSize * 0.6
+  if (typeof document === 'undefined') return approxTextWidth(text, fontSize, 0, 0.6)
   if (!measureCtx) measureCtx = document.createElement('canvas').getContext('2d')
-  if (!measureCtx) return text.length * fontSize * 0.6
+  if (!measureCtx) return approxTextWidth(text, fontSize, 0, 0.6)
   measureCtx.font = `${bold ? 'bold ' : ''}${fontSize}px ${fontFamily}`
   return measureCtx.measureText(text).width
 }

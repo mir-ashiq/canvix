@@ -318,3 +318,27 @@ describe('resolveLineX', () => {
     expect(resolveLineX('center', 50, 100)).toBe(0) // over-wide: clamp, never negative
   })
 })
+
+// ── v0.31.2 (issue #88, rough edge 3): the font-less fallback ──
+// In the Node test environment (and SSR) there is no 2d context, so
+// createCanvasMeasure falls back to the shared script-aware estimate
+// — Latin keeps the historical 0.55 average, Hangul/CJK get their
+// real advances (the old Latin-only estimate is what overflowed
+// Korean text wrapped before the browser could measure it).
+import { createCanvasMeasure } from '@/lib/rich-text'
+
+describe('createCanvasMeasure — font-less fallback (issue #88 re3)', () => {
+  const measure = createCanvasMeasure()
+  const style = { bold: false, italic: false, fontFamily: 'Inter', letterSpacing: 0, fontSize: 20 }
+
+  it('Latin matches the historical 0.55 em average', () => {
+    expect(measure('Hello', style)).toBeCloseTo(5 * 20 * 0.55, 9)
+  })
+  it('Hangul and CJK advance at their real widths, not the Latin average', () => {
+    expect(measure('한글', style)).toBeCloseTo(2 * 20 * 0.92, 9)
+    expect(measure('中文', style)).toBeCloseTo(2 * 20 * 1.0, 9)
+  })
+  it('letterSpacing rides per glyph', () => {
+    expect(measure('한글', { ...style, letterSpacing: 3 })).toBeCloseTo(2 * 20 * 0.92 + 2 * 3, 9)
+  })
+})

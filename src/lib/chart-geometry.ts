@@ -33,6 +33,7 @@
 // ─────────────────────────────────────────────────────────────
 
 import type { ChartElement, ChartKind, ChartSeries } from '@/lib/types'
+import { approxTextWidth, charSlots } from '@/lib/text-width'
 
 // ── caps (every untrusted boundary enforces these) ───────────
 
@@ -134,10 +135,26 @@ export function formatChartNumber(v: number): string {
   return String(Math.round(v * 10) / 10)
 }
 
-/** truncate a label to fit `maxChars` (≥ 2) with an honest ellipsis */
+/** truncate a label to fit `maxChars` (≥ 2) with an honest ellipsis.
+ *  v0.31.2 (issue #88, rough edge 3): the slot count is script-aware —
+ *  a Hangul glyph occupies 0.92/0.55 ≈ 1.7 Latin slots and a CJK glyph
+ *  ≈ 1.8, so Korean/Chinese labels cut at the width that actually fits
+ *  the band instead of overflowing it. Pure-Latin labels truncate at
+ *  exactly the same character count as before. */
 function fitLabel(s: string, maxChars: number): string {
   if (maxChars < 2) return s.length ? `${s.slice(0, 1)}…` : ''
-  return s.length > maxChars ? `${s.slice(0, maxChars - 1)}…` : s
+  if (charSlots(s) <= maxChars) return s
+  // walk code points until the em budget (maxChars − 1 slots, the last
+  // slot goes to the ellipsis) is spent; never below one glyph
+  const cps = Array.from(s)
+  let keep = 1
+  let slots = 0
+  for (let i = 0; i < cps.length; i += 1) {
+    slots += charSlots(cps[i])
+    if (slots > maxChars - 1) break
+    keep = i + 1
+  }
+  return `${cps.slice(0, keep).join('')}…`
 }
 
 interface TickScale {
@@ -216,7 +233,10 @@ function legendPrimitives(el: ChartElement, cx: number, topY: number): ChartPrim
   const gap = 14
   const items = el.series.map((s, i) => {
     const label = s.name || `Series ${i + 1}`
-    return { label, color: s.color, w: label.length * size * 0.58 + chip + 6 }
+    // v0.31.2 (issue #88, re3): script-aware width (0.58 em Latin
+    // default unchanged; Hangul/CJK at their real advances) so Korean
+    // legend items reserve the space they need and don't collide
+    return { label, color: s.color, w: approxTextWidth(label, size, 0, 0.58) + chip + 6 }
   })
   const totalW = items.reduce((a, b) => a + b.w + gap, -gap)
   let lx = cx - totalW / 2

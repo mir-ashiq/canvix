@@ -261,3 +261,64 @@ describe('chartPrimitives — honest degradation', () => {
     expect(ofKind(prims, 'rect')).toHaveLength(8) // bars only
   })
 })
+
+// ── v0.31.2 (issue #88, rough edge 3): script-aware widths ─────
+// Hangul/CJK legend items and axis labels must reserve their real
+// glyph advances (~0.92/1.0 em) instead of the 0.55 em Latin
+// average — Korean labels used to collide and overflow in EVERY
+// renderer (charts are never canvas-measured). Pure-Latin labels
+// truncate at exactly the same character count as before.
+
+import { approxTextWidth } from '@/lib/text-width'
+
+describe('chartPrimitives — Hangul/CJK text widths (issue #88 re3)', () => {
+  const KO_LABELS = ['서울특별시 강남구', '부산광역시 해운대구']
+
+  it('legend items reserve the real Hangul width — no collision', () => {
+    const s1: ChartSeries = { name: '대한민국 서울특별시', color: '#7630D7', values: [10, 20] }
+    const s2: ChartSeries = { name: '경기도 인천광역시', color: '#02C0CC', values: [5, 8] }
+    const prims = chartPrimitives(chart({ kind: 'bar', showLegend: true, series: [s1, s2] }))
+    const texts = ofKind(prims, 'text')
+    const t1 = texts.find((t) => t.text === s1.name)
+    const t2 = texts.find((t) => t.text === s2.name)
+    expect(t1).toBeDefined()
+    expect(t2).toBeDefined()
+    const size = 13 // min(13, max(9, fontSize)) with the default fontSize
+    const chip = size * 0.72
+    // item 2 starts far enough right for item 1's real glyph run
+    // (label + chip + 6 of furniture before the text even starts)
+    expect(t2!.x - t1!.x).toBeGreaterThanOrEqual(chip + 6 + approxTextWidth(s1.name, size, 0, 0.58))
+  })
+
+  it('Korean axis labels truncate to the width that fits the band', () => {
+    const series: ChartSeries[] = [{ name: 's', color: '#7630D7', values: [10, 20] }]
+    const prims = chartPrimitives(chart({ kind: 'bar', width: 200, showLegend: false, labels: KO_LABELS, series }))
+    // band width straight from the emitted bar rects (band = x₂ − x₁)
+    const bars = ofKind(prims, 'rect').filter((r) => r.fill === '#7630D7')
+    expect(bars.length).toBeGreaterThanOrEqual(2)
+    const band = bars[1].x - bars[0].x
+    const texts = ofKind(prims, 'text')
+    for (const label of KO_LABELS) {
+      const found = texts.find((t) => t.text.startsWith(label.slice(0, 2)))
+      expect(found, `axis label for ${label} not emitted`).toBeDefined()
+      // the old 0.55-em estimate kept the full label although it was
+      // wider than the band — now it truncates with an honest ellipsis
+      expect(found!.text.endsWith('…')).toBe(true)
+      expect(approxTextWidth(found!.text, 13)).toBeLessThanOrEqual(band + 0.56)
+    }
+  })
+
+  it('Latin axis labels truncate at exactly the old character count', () => {
+    const label = 'ABCDEFGHIJKLMNOPQRSTUVWX' // 24 chars, sliced to 24 upstream
+    const series: ChartSeries[] = [{ name: 's', color: '#7630D7', values: [10, 20] }]
+    const prims = chartPrimitives(chart({ kind: 'bar', width: 200, showLegend: false, labels: [label, 'XY'], series }))
+    const bars = ofKind(prims, 'rect').filter((r) => r.fill === '#7630D7')
+    const band = bars[1].x - bars[0].x
+    // the historical formula, verbatim — the parity contract
+    const maxChars = Math.max(2, Math.floor(band / (13 * 0.55)))
+    const texts = ofKind(prims, 'text')
+    const found = texts.find((t) => t.text.startsWith('ABC'))
+    expect(found, 'truncated Latin axis label not emitted').toBeDefined()
+    expect(found!.text).toBe(`${label.slice(0, maxChars - 1)}…`)
+  })
+})

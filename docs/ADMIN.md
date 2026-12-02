@@ -90,6 +90,18 @@ to a different provider + model:
 | `imageEdit` | Magic Eraser / Enhance |
 | `video` | **AI video generation** — Sora-style async (`videos/generations`), v0.19 Wave 4 |
 
+**Google Gemini via its OpenAI-compatible endpoint (v0.31.1).**
+Point a provider at
+`https://generativelanguage.googleapis.com/v1beta/openai` and the text
+and vision slots work as-is: `makeClient()` detects the host and
+translates every chat request to Google's dialect — the SDK's
+`thinking` parameter (which Google answers with HTTP 400 "Unknown
+name \"thinking\"") is mapped to `reasoning_effort`, and vision
+requests route through the standard `/chat/completions` endpoint
+instead of the Z-AI-only `/chat/completions/vision`. One limit
+remains: Google's OpenAI layer does not serve `/images/generations`,
+so don't pin the `image` slot to it (issue #88, rough edge #2).
+
 **Photo search is not a slot anymore (v0.16.4 A4).** It rode the AI
 table as `imageSearch` — an `images/search` endpoint almost no
 OpenAI-compatible vendor serves, the standing 404 behind the A3

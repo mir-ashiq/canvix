@@ -391,13 +391,107 @@ export async function makeClient(
   const token = headers?.['X-Token']?.trim()
   const userId = headers?.['X-User-Id']?.trim()
   const chatId = headers?.['X-Chat-Id']?.trim()
-  return new Ctor({
+  const client = new Ctor({
     baseUrl,
     apiKey,
     ...(token ? { token } : {}),
     ...(userId ? { userId } : {}),
     ...(chatId ? { chatId } : {}),
   })
+  // v0.31.1 (issue #88, rough edge #2): clients aimed at Google's
+  // OpenAI-compatible endpoint need their chat dialect translated —
+  // see applyGeminiOpenaiDialect below.
+  applyGeminiOpenaiDialect(client, baseUrl)
+  return client
+}
+
+// ── Gemini OpenAI-compat dialect (v0.31.1) ───────────────────
+//
+// A self-hoster driving Canvix BYOK against Google's OpenAI-compatible
+// endpoint (generativelanguage.googleapis.com/…/openai, issue #88 rough
+// edge #2) hit HTTP 400 "Unknown name 'thinking'" on EVERY chat call:
+// the SDK's createChatCompletion unconditionally injects
+// `thinking: body.thinking || { type: 'disabled' }` (verified in the
+// shipped dist/index.js), so even call sites that omit the field send
+// it. Google's dialect has no `thinking` — the accepted spelling is
+// `reasoning_effort`, and a disable maps to `'none'`.
+//
+// Call-site edits cannot fix this (the SDK re-injects), so the
+// translation happens here, at client construction: every chat call
+// through a Gemini-dialect client — 20+ sites today, future ones free —
+// is covered in one place. Non-Gemini clients pass through untouched.
+
+/** Google's OpenAI-compatible gateway — the host whose chat dialect
+ *  needs translation. */
+export function isGeminiOpenaiCompat(baseUrl: string): boolean {
+  try {
+    return new URL(baseUrl).hostname === 'generativelanguage.googleapis.com'
+  } catch {
+    return false
+  }
+}
+
+/** The per-instance surface the translation reads and replaces. */
+interface ChatDialectClient {
+  config: { baseUrl: string; apiKey: string; token?: string; userId?: string; chatId?: string }
+  chat: {
+    completions: {
+      create: (body: Record<string, unknown>) => Promise<unknown>
+      createVision: (body: Record<string, unknown>) => Promise<unknown>
+    }
+  }
+}
+
+/** One chat request in Google's dialect. Wire shape otherwise mirrors
+ *  the SDK's createChatCompletion (headers, auth, stream pass-through,
+ *  JSON return) — including the error text, because probe.ts's
+ *  classifier regexes on "status NNN". */
+async function geminiChat(
+  config: ChatDialectClient['config'],
+  body: Record<string, unknown>,
+  url: string,
+): Promise<unknown> {
+  const { thinking, ...rest } = body
+  const requestBody: Record<string, unknown> = { ...rest }
+  // Map an explicit disable (what every Canvix call site sends) to the
+  // OpenAI-compat spelling. Other thinking shapes have no translation —
+  // dropped is strictly better than the 400 they always produced.
+  if ((thinking as { type?: string } | undefined)?.type === 'disabled') {
+    requestBody.reasoning_effort = 'none'
+  }
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${config.apiKey}`,
+    'X-Z-AI-From': 'Z',
+  }
+  if (config.chatId) headers['X-Chat-Id'] = config.chatId
+  if (config.userId) headers['X-User-Id'] = config.userId
+  if (config.token) headers['X-Token'] = config.token
+  const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(requestBody) })
+  if (!response.ok) {
+    throw new Error(`API request failed with status ${response.status}: ${await response.text()}`)
+  }
+  const contentType = response.headers.get('content-type') ?? ''
+  if (requestBody.stream && (contentType.includes('text/event-stream') || contentType.includes('text/plain'))) {
+    return response.body
+  }
+  return response.json()
+}
+
+/**
+ * Patch a freshly-built SDK client in place for the Gemini dialect:
+ * chat completions drop `thinking` (mapped to reasoning_effort) and
+ * vision requests route through the standard chat endpoint — the
+ * SDK's createVision posts to {base}/chat/completions/vision, a
+ * Z-AI-gateway-only route that 404s on Google, which serves vision
+ * through multimodal content on /chat/completions. No-op (returns
+ * the client untouched) for every other baseUrl.
+ */
+function applyGeminiOpenaiDialect(client: import('z-ai-web-dev-sdk').default, baseUrl: string): void {
+  if (!isGeminiOpenaiCompat(baseUrl)) return
+  const inst = client as unknown as ChatDialectClient
+  inst.chat.completions.create = (body) => geminiChat(inst.config, body, `${inst.config.baseUrl}/chat/completions`)
+  inst.chat.completions.createVision = (body) => geminiChat(inst.config, body, `${inst.config.baseUrl}/chat/completions`)
 }
 
 /** A usable client plus the model id its slot wants (undefined = default). */

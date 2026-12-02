@@ -937,7 +937,7 @@ HTTP servers) — with a personal token:
 }
 ```
 
-### Tool surface (20 tools)
+### Tool surface (21 tools)
 
 | Area | Tools |
 |---|---|
@@ -945,6 +945,7 @@ HTTP servers) — with a personal token:
 | Create | `create_design` (blank or from template), `generate_design` (AI) |
 | Edit | `add_text`, `add_shape`, `add_image`, `add_table`, `add_embed`, `set_background`, `update_element`, `delete_element`, `animate_page` |
 | Export | `export_design` (svg / png / json) |
+| Lifecycle | `delete_design` (trash by default, `permanent: true` incl. version snapshots — clean up automated drafts) |
 | Collaborate | `comment_on_design`, `list_comments` |
 | Reference | `list_fonts` |
 

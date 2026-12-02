@@ -41,7 +41,19 @@ vi.mock('@/lib/db', () => ({
         createdDesigns.push(row)
         return row
       }),
-      updateMany: vi.fn(async () => ({ count: 1 })),
+      // realistic updateMany/deleteMany (v0.31.3, delete_design): they
+      // filter by the where clause and actually mutate/remove rows so
+      // scope + trash state are observable
+      updateMany: vi.fn(async ({ where, data }: { where?: Record<string, unknown>; data?: Record<string, unknown> } = {}) => {
+        const targets = designRows.filter((d) => Object.entries(where ?? {}).every(([k, v]) => (d as Record<string, unknown>)[k] === v))
+        for (const t of targets) Object.assign(t, data ?? {})
+        return { count: targets.length }
+      }),
+      deleteMany: vi.fn(async ({ where }: { where?: Record<string, unknown> } = {}) => {
+        const targets = designRows.filter((d) => Object.entries(where ?? {}).every(([k, v]) => (d as Record<string, unknown>)[k] === v))
+        for (const t of targets) designRows.splice(designRows.indexOf(t), 1)
+        return { count: targets.length }
+      }),
     },
     apiKey: {
       findUnique: vi.fn(),
@@ -277,5 +289,53 @@ describe('initialize and get_capabilities describe the rail', () => {
   it('get_capabilities points provider-less users at BYOK settings', async () => {
     const { parsed } = await callTool('get_capabilities', {}, USER_A)
     expect(parsed.aiProvider).toContain('bring your own key')
+  })
+})
+
+// ── 5. delete_design (v0.31.3, issue #88 wishlist #5a) ────────
+// The agent workflow the reporter asked for: clean up automated
+// drafts. Trash by default (recoverable, hidden from tools);
+// permanent removes the row for good. Same isolation as every
+// other tool: a user key can never delete someone else's design.
+
+describe('delete_design — trash, permanent and scope', () => {
+  it('trashes by default and hides the design from every tool', async () => {
+    const res = await callTool('delete_design', { design_id: 'design_free' })
+    expect(res.parsed).toMatchObject({ ok: true, design_id: 'design_free', trashed: true })
+    expect(designRows.find((d) => d.id === 'design_free')?.deletedAt).not.toBeNull()
+    // hidden from get_design right after
+    const gone = await callTool('get_design', { design_id: 'design_free' })
+    expect(gone.parsed._raw).toContain('was not found')
+  })
+
+  it('permanent: true removes the row entirely', async () => {
+    const res = await callTool('delete_design', { design_id: 'design_free', permanent: true })
+    expect(res.parsed).toMatchObject({ ok: true, design_id: 'design_free', permanent: true })
+    expect(designRows.some((d) => d.id === 'design_free')).toBe(false)
+  })
+
+  it('a user key only deletes their own designs — foreign ids are "not found"', async () => {
+    const res = await callTool('delete_design', { design_id: 'design_b1' }, USER_A)
+    expect(res.parsed._raw).toContain('was not found')
+    expect(designRows.find((d) => d.id === 'design_b1')?.deletedAt).toBeNull()
+  })
+
+  it('a user key can trash and permanently delete their own design', async () => {
+    const trash = await callTool('delete_design', { design_id: 'design_a1' }, USER_A)
+    expect(trash.parsed).toMatchObject({ ok: true, trashed: true })
+    const perm = await callTool('delete_design', { design_id: 'design_a1', permanent: true }, USER_A)
+    expect(perm.parsed).toMatchObject({ ok: true, permanent: true })
+    expect(designRows.some((d) => d.id === 'design_a1')).toBe(false)
+  })
+
+  it('missing design_id fails with a helpful message', async () => {
+    const res = await callTool('delete_design', {})
+    expect(res.parsed._raw).toContain('design_id is required')
+  })
+
+  it('an already-trashed design is "not found" (no double delete)', async () => {
+    await callTool('delete_design', { design_id: 'design_free' })
+    const again = await callTool('delete_design', { design_id: 'design_free' })
+    expect(again.parsed._raw).toContain('was not found')
   })
 })

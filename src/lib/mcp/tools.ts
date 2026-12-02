@@ -151,9 +151,10 @@ export type OwnerScope = { ownerId: string } | null
  * user token can never read or mutate someone else's work, even by
  * guessing ids (same isolation the v1 REST rail enforces).
  */
-async function getDesign(designId: string, scope: OwnerScope = null) {
+async function getDesign(designId: string, scope: OwnerScope = null, opts: { allowTrashed?: boolean } = {}) {
   const design = await db.design.findUnique({ where: { id: designId } })
-  if (!design || design.deletedAt) return null
+  if (!design) return null
+  if (design.deletedAt && !opts.allowTrashed) return null
   if (scope && design.ownerId !== scope.ownerId) return null
   return design
 }
@@ -1015,6 +1016,43 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
     },
   }
 
+  // ── lifecycle (v0.31.3, issue #88 wishlist #5a) ────────────
+
+  const deleteDesign: ToolDef = {
+    name: 'delete_design',
+    description:
+      'Delete a design. Default moves it to Trash (hidden from every tool, recoverable in the dashboard); permanent: true removes it for good together with its version snapshots — use that to clean up automated drafts.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        design_id: { type: 'string', description: 'Design id (from search_designs / create_design)' },
+        permanent: { type: 'boolean', description: 'Delete permanently incl. version snapshots (default false = Trash)' },
+      },
+      required: ['design_id'],
+    },
+    handler: async (args) => {
+      const designId = asString(args.design_id)
+      if (!designId) return fail('design_id is required.')
+      const permanent = args.permanent === true
+      // permanent can also clear an already-trashed draft (dashboard
+      // semantics); plain trash only sees live designs
+      const design = await getDesign(designId, ownerFilter ?? null, { allowTrashed: permanent })
+      if (!design) return fail(`Design "${designId}" was not found.`)
+      // user rail: the write is re-scoped at the DB (the saveDesign
+      // pattern) so an id swap between getDesign and the delete can
+      // never remove someone else's design; 0 rows = not found.
+      const where = ownerFilter ? { id: designId, ownerId: deps.auth!.userId! } : { id: designId }
+      if (permanent) {
+        const gone = await db.design.deleteMany({ where })
+        if (!gone.count) return fail(`Design "${designId}" was not found.`)
+        return ok({ ok: true, design_id: designId, permanent: true })
+      }
+      const trashed = await db.design.updateMany({ where, data: { deletedAt: new Date() } })
+      if (!trashed.count) return fail(`Design "${designId}" was not found.`)
+      return ok({ ok: true, design_id: designId, trashed: true })
+    },
+  }
+
   const animatePage: ToolDef = {
     name: 'animate_page',
     description:
@@ -1340,6 +1378,7 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
     setBackground,
     updateElement,
     deleteElement,
+    deleteDesign,
     animatePage,
     exportDesign,
     commentOnDesign,

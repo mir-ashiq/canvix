@@ -348,7 +348,11 @@ function ImageNode({ el, common }: { el: ImageElement; common: Record<string, un
     if (filters.length) node.cache()
     else node.clearCache()
     node.getLayer()?.batchDraw()
-  }, [image, bright, contrast, sat, preset, intensity])
+    // v0.31.4 (issue #125): el.width/el.height are deps — a resize
+    // re-caches the filters at the new bitmap size (the cache used to
+    // keep the pre-resize pixels, so filtered images showed stale
+    // dimensions inside the new frame)
+  }, [image, bright, contrast, sat, preset, intensity, el.width, el.height])
 
   // v0.18 (Wave 3): validated mask — hostile pastes can't smuggle junk in
   const maskPts = useMemo(() => {
@@ -358,7 +362,16 @@ function ImageNode({ el, common }: { el: ImageElement; common: Record<string, un
 
   const img = (
     <KonvaImage
-      ref={(n) => { nodeRef.current = n; (common.ref as (node: Konva.Node | null) => void | undefined)?.(n) }}
+      // v0.31.4 (issue #125): ONLY the outer Group registers under the
+      // element id ({...common} below). This inner bitmap ref used to
+      // ALSO call common.ref — after any re-render (image load, filter
+      // change, size change) the bitmap re-registered under the same
+      // id and the Transformer attached to IT: the transform-end event
+      // then fired with the bitmap as target, whose LOCAL x/y/scale
+      // have nothing to do with the element's page geometry — the
+      // resize looked right on screen but never persisted. The bitmap
+      // keeps this ref purely for the filter cache below.
+      ref={(n) => { nodeRef.current = n }}
       image={image ?? undefined}
       width={el.width}
       height={el.height}
@@ -577,15 +590,12 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
     const store = useEditorStore.getState()
     const sx = Math.abs(node.scaleX())
     const sy = Math.abs(node.scaleY())
-    // restore flip sign for images (transformer resets scale)
-    if (el.type === 'image') {
-      const im = el as ImageElement
-      node.scaleX(im.flipH ? -1 : 1)
-      node.scaleY(im.flipV ? -1 : 1)
-    } else {
-      node.scaleX(1)
-      node.scaleY(1)
-    }
+    // images: the registered node is the outer Group (issue #125) and
+    // the flip lives on the inner bitmap as declarative props — so the
+    // group's transform scale always resets to 1 here (dims are baked
+    // into width/height below), never a ±flip value
+    node.scaleX(1)
+    node.scaleY(1)
 
     if (el.type === 'group') {
       // bake scale into children (children use page coords relative to group origin).

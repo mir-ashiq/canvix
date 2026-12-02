@@ -184,11 +184,26 @@ export class PdfWriter {
 // ── JPEG dimension probe (for image XObjects) ───────────────
 // Scans SOF markers of a JPEG byte stream for the frame dims.
 // Only the metadata we embed images with is read — pixels are
-// passed through untouched (DCTDecode).
+// passed through untouched (DCTDecode) — plus the SOF facts that
+// decide whether a passthrough is legal at all (v0.31.3, issue
+// #88 rough edge 4): ISO 32000-1 §7.4.5 allows only baseline
+// (SOF0) / extended sequential (SOF1) 8-bit frames in DCTDecode
+// streams, and the /ColorSpace dict must match the frame's
+// component count.
 
-/** Returns { width, height } from JPEG SOF bytes, or null when
+/** The SOF facts image embedding needs. `marker` is the raw SOF
+ *  marker byte (0xC0 = SOF0 … 0xC2 = SOF2 progressive …). */
+export interface JpegSofInfo {
+  width: number
+  height: number
+  marker: number
+  precision: number
+  components: number
+}
+
+/** Returns the frame facts from a JPEG SOF segment, or null when
  * the stream is not a JPEG we recognize (caller falls back). */
-export function parseJpegSize(bytes: Uint8Array): { width: number; height: number } | null {
+export function parseJpegSof(bytes: Uint8Array): JpegSofInfo | null {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return null
   let i = 2
   // bound the scan — SOF appears within the header segment chain
@@ -208,15 +223,24 @@ export function parseJpegSize(bytes: Uint8Array): { width: number; height: numbe
     // SOF0..SOF15 except DHT (C4), JPG (C8), DAC (CC)
     if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
       if (i + 9 > bytes.length || segLen < 8) return null
+      const precision = bytes[i + 4]
       const height = (bytes[i + 5] << 8) | bytes[i + 6]
       const width = (bytes[i + 7] << 8) | bytes[i + 8]
-      if (width > 0 && height > 0) return { width, height }
+      const components = bytes[i + 9]
+      if (width > 0 && height > 0) return { width, height, marker, precision, components }
       return null
     }
     if (marker === 0xda) return null // SOS before SOF — malformed
     i += 2 + segLen
   }
   return null
+}
+
+/** Returns { width, height } from JPEG SOF bytes, or null when
+ * the stream is not a JPEG we recognize (caller falls back). */
+export function parseJpegSize(bytes: Uint8Array): { width: number; height: number } | null {
+  const info = parseJpegSof(bytes)
+  return info ? { width: info.width, height: info.height } : null
 }
 
 // ── shared geometry/format helpers used by the page mappers ──

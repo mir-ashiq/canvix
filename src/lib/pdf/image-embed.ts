@@ -5,12 +5,17 @@
 //   1. JPEG passthrough — DCTDecode XObject with the original
 //      bytes (no re-encode, no quality loss) when the image is
 //      already JPEG and needs no transform and is not oversized
-//      for its box.
+//      for its box, AND the frame is DCTDecode-legal (v0.31.3,
+//      issue #88 rough edge 4): ISO 32000-1 §7.4.5 permits only
+//      baseline (SOF0) / extended sequential (SOF1) 8-bit frames
+//      with 1 or 3 components. Progressive (SOF2) and friends fall
+//      through to the canvas path — embedded verbatim they render
+//      blank in macOS Quartz and poppler.
 //   2. Canvas path — anything else (PNG/WebP/SVG/plugin renders,
-//      filtered/downscaled images, raster strips) is drawn to a
-//      canvas, split into RGB + alpha planes and embedded as a
-//      FlateDecode image with an /SMask when transparency is
-//      present. Deflate comes from the platform's
+//      filtered/downscaled images, raster strips, PDF-unsupported
+//      JPEGs) is drawn to a canvas, split into RGB + alpha planes
+//      and embedded as a FlateDecode image with an /SMask when
+//      transparency is present. Deflate comes from the platform's
 //      CompressionStream — zero dependencies.
 //   3. null — the source could not be loaded (fail-closed: the
 //      caller renders the same honest placeholder the other
@@ -21,7 +26,7 @@
 // dictionary emission) is pure and unit-tested.
 // ─────────────────────────────────────────────────────────────
 
-import { parseJpegSize, pdfNum, PdfWriter } from './pdf-writer'
+import { parseJpegSof, pdfNum, PdfWriter, type JpegSofInfo } from './pdf-writer'
 
 export interface EmbeddedImage {
   objNum: number
@@ -78,6 +83,26 @@ export interface EmbedCanvas {
   data: Uint8Array
 }
 
+/**
+ * v0.31.3 (issue #88, rough edge 4): is this JPEG legal to pass
+ * through as a DCTDecode stream, and with which /ColorSpace dict?
+ * ISO 32000-1 §7.4.5 allows only baseline (SOF0) / extended
+ * sequential (SOF1) 8-bit frames, and the dict must match the
+ * component count (1 → DeviceGray, 3 → DeviceRGB). Everything else
+ * — progressive (SOF2), arithmetic-coded, lossless, 12-bit, CMYK —
+ * returns null and the caller re-encodes through the canvas path:
+ * lenient viewers (Chrome, this poppler build) tolerate some of it,
+ * macOS Quartz and older poppler render the image area blank.
+ * Returns the /ColorSpace dict entry to embed, or null.
+ */
+export function jpegPassthroughDict(info: JpegSofInfo): string | null {
+  if (info.marker !== 0xc0 && info.marker !== 0xc1) return null
+  if (info.precision !== 8) return null
+  if (info.components === 1) return '/ColorSpace /DeviceGray'
+  if (info.components === 3) return '/ColorSpace /DeviceRGB'
+  return null
+}
+
 export class PdfImageEmbedder {
   private cache = new Map<string, EmbeddedImage | null>()
 
@@ -89,23 +114,24 @@ export class PdfImageEmbedder {
     const [rgbZ, alphaZ] = await Promise.all([deflate(rgb), hasAlpha ? deflate(alpha) : null])
     let smask = ''
     let objData: Uint8Array
-    let extra = ''
     if (hasAlpha && alphaZ) {
+      // NOTE: addStreamObject's extraDict carries BARE entries — it
+      // wraps them in << >> itself (v0.31.3, issue #88 rough edge 4:
+      // the delimiters here used to double-wrap the dict, and strict
+      // viewers — poppler, macOS Quartz — rejected the object and
+      // rendered every image blank)
       const sm = this.pdf.addStreamObject(
-        `<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode >>`,
+        `/Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode`,
         alphaZ,
       )
       smask = ` /SMask ${this.pdf.ref(sm)}`
       objData = rgbZ
-      extra = ' /Filter /FlateDecode'
     } else {
       // fully opaque — flate the RGB plane directly
       objData = rgbZ
-      extra = ' /Filter /FlateDecode'
     }
-    void extra
     const obj = this.pdf.addStreamObject(
-      `<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode${smask} >>`,
+      `/Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode${smask}`,
       objData,
     )
     return { objNum: obj, width: canvas.width, height: canvas.height }
@@ -124,17 +150,25 @@ export class PdfImageEmbedder {
     if (!decoded) return null
     const { bytes, mime } = decoded
     const isJpeg = mime === 'image/jpeg' || mime === 'image/jpg'
-    const dims = isJpeg ? parseJpegSize(bytes) : null
+    const info = isJpeg ? parseJpegSof(bytes) : null
+    const dims = info ? { width: info.width, height: info.height } : null
     const fits = dims
       ? (!opts.maxW || dims.width <= opts.maxW) && (!opts.maxH || dims.height <= opts.maxH)
       : false
-    if (isJpeg && dims && fits) {
+    // v0.31.3 (issue #88, rough edge 4): passthrough only for
+    // DCTDecode-legal frames (SOF0/SOF1, 8-bit, 1 or 3 components —
+    // the dict /ColorSpace matches the frame). Progressive (SOF2),
+    // arithmetic, lossless, 12-bit and CMYK JPEGs re-encode through
+    // the canvas path instead: embedded verbatim they render blank
+    // in macOS Quartz and poppler.
+    const colorSpace = info ? jpegPassthroughDict(info) : null
+    if (isJpeg && info && fits && colorSpace) {
       // passthrough — the bytes are already DCT-coded
       const obj = this.pdf.addStreamObject(
-        `<< /Type /XObject /Subtype /Image /Width ${dims.width} /Height ${dims.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode >>`,
+        `/Type /XObject /Subtype /Image /Width ${info.width} /Height ${info.height} ${colorSpace} /BitsPerComponent 8 /Filter /DCTDecode`,
         bytes,
       )
-      return { objNum: obj, width: dims.width, height: dims.height }
+      return { objNum: obj, width: info.width, height: info.height }
     }
     // canvas path (browser); in non-DOM environments this degrades to null
     const canvas = await rasterizeToEmbedCanvas(src, opts)

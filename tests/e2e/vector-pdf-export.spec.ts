@@ -242,3 +242,140 @@ test('text-heavy design exports a vector-text PDF that pdftotext can read back',
   //    tiny unless images dominate — this design has none) ──
   expect(bytes.length, `unexpected ${bytes.length} bytes`).toBeLessThan(1_500_000)
 })
+
+
+// ── v0.31.3 (issue #88, rough edge 4): image XObjects must not just
+// exist — they must RASTERIZE. The dict double-wrap + progressive
+// passthrough era shipped PDFs whose image areas were blank in
+// poppler and macOS Quartz while every text-layer check passed; this
+// acceptance renders the exported file and looks at the pixels ──
+
+// 240×160 baseline (SOF0, 3-component) JPEG — red-dominant
+const RED_JPEG_B64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/2wBDAQoLCw4NDhwQEBw7KCIoOzs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozv/wAARCACgAPADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDmaKKK8g/RApaSloGFFFFIYtFFFABS0lLQMKKKKBhS0lLSGFFFFAwooooAKWkpaQwooooGFLSUtAwooooGLRRRQAUtJS0hleiiitDkClpKWkMKKKKBi0UUUDCiiikMWiiigApaSloGFFFFIYUUUUDCiiigYtFFFABS0lLQMKKKKBhS0lLSGFFFFAyCiufor7P/AFX/AOnv/kv/AAT4v/WH/p1+P/AOgorn6KP9V/8Ap7/5L/wR/wCsP/Tr8f8AgHQ0Vz1FH+q//T3/AMl/4If6xf8ATr8f+AdDS1ztFH+q/wD0+/8AJf8Agh/rF/06/H/gHRUVztFH+q//AE+/8l/4I/8AWL/p1/5N/wAA6Oiucopf6r/9Pv8AyX/gh/rH/wBOv/Jv+AdHRXOUUf6r/wDT7/yX/gj/ANY/+nX/AJN/wDpKK5uij/Vf/p9/5L/wQ/1j/wCnX/k3/AOkorm6KP8AVf8A6ff+S/8ABD/WT/p1/wCTf8A6Siuboo/1W/6ff+S//bD/ANZP+nX/AJN/wDpaK5qij/Vb/p9/5L/9sH+sn/Tr/wAm/wCAdLRXNUUf6rf9Pv8AyX/7Yf8ArL/06/8AJv8AgHTUVzNFL/Vb/p9/5L/9sH+sv/Tr/wAm/wCAdNS1zFFH+q3/AE+/8l/+2D/WX/p1/wCTf8A6eiuYoo/1W/6ff+S//bD/ANZv+nX/AJN/wAooor7I+RCiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooAKKKKACiiigAooooA6Ciiivx4/UAooooGLRRRQMKKKKQxaKKKBhS0lLQAUUUUDFooooGFFFFIYUUUUDClpKWgAooopDFooooGFFFFAxaKKKBkFFFFWcYUUUUhhS0lLQMKKKKBi0UUUDClpKWgAooooGFLSUtIYUUUUDCiiigYUtJS0gCiiigYUtJS0DCiiikMWiiigZBRRRVnGFFFFAwpaSloGFFFFAxaKKKBhRRRSAWiiigYUtJS0DCiiikMKKKKBhRRRQAtFFFAwpaSlpDCiiigYtFFFAyCiiirOQKKKKBhS0lLQAUUUUDClpKWkMKKKKBi0UUUDClpKWkAUUUUDCiiigYUUUUhi0UUUDClpKWgAooopDClpKWgZBRRRWhyBRRRQMKKKKQC0UUUDClpKWgYUUUUhi0UUUDCiiigBaKKKBhRRRSGFFFFAwpaSloGFFFFIBaKKKBhS0lLQMgooorQ5AooopDCiiigBaKKKBhRRRSGLRRRQMKWkpaBhRRRSAWiiigYUUUUDCiiikMKWkpaBhRRRQAtFFFAwooooGf/9k='
+// 240×160 progressive (SOF2) JPEG — green-dominant; DCTDecode-illegal,
+// must arrive re-encoded (FlateDecode)
+const GREEN_JPEG_B64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/2wBDAQoLCw4NDhwQEBw7KCIoOzs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozv/wgARCACgAPADASIAAhEBAxEB/8QAGAABAQEBAQAAAAAAAAAAAAAAAAEFBgP/xAAaAQEBAQEBAQEAAAAAAAAAAAAAAQMFAgQG/9oADAMBAAIQAxAAAAHwHP4oFEgFACLLAFCBCygIsoEAniNNQihAKAJFlAKECFlARZQIBPFhu99+4w0blwhusIm8wRvMEb1wBvsAb958dA59J0Dnx0Lnh0N50dE50dE50B3PsAAAAAAAAAAAAAA3B+K5YCyoEUAIssALKgARQiygASeI01AWWQBZQJAKBZUACKEAogE8RpqELKgCygSAUCyoEAUIEUAJ4j3qACUCywACUCyyAALKBJQAnhZfeoAFEiygAJRAFCALLAJQAnhZfeoARQiygAJRAFCBCygJQBH/xAAUEAEAAAAAAAAAAAAAAAAAAACQ/9oACAEBAAEFAhY//8QAGBEAAwEBAAAAAAAAAAAAAAAAABRhQGD/2gAIAQMBAT8B3L0XovRei9FqLUWotRai1FqK0Voreq//xAAaEQACAwEBAAAAAAAAAAAAAAAVYgCh4UBg/9oACAECAQE/Ae4U9bBT1sEvWwS9bBL1sEvWwS9bBL1sEvWwS9bBL1sEvWwQ9bBD1sEPW+q//8QAFBABAAAAAAAAAAAAAAAAAAAAkP/aAAgBAQAGPwIWP//EABQQAQAAAAAAAAAAAAAAAAAAAJD/2gAIAQEAAT8hFj//2gAMAwEAAgADAAAAEAPA/AFavAQqlaAvwFgfAF6lAQqFaAvQEosw0YEIA804AMAAAAAAAAAAAAAAAAFKVgAalqQPg6AFwVK1KA/1KQPgfQlwQq1aA/QKQ1AfwlQwvVagPQKw1KPwFawPF6gFQvgVKvQAaQPg6AFQvAVqlQAv/8QAGREAAwEBAQAAAAAAAAAAAAAAEeHwAEBg/9oACAEDAQE/EO6A9QeoPUHqD0B6A9IekPWHrD1h6Q9IekP1X//EABQRAQAAAAAAAAAAAAAAAAAAAHD/2gAIAQIBAT8QFogAAAiIiAAP/8QAFBABAAAAAAAAAAAAAAAAAAAAkP/aAAgBAQABPxAWP//Z'
+
+function imageEl(id: string, src: string, x: number): Record<string, unknown> {
+  return {
+    type: 'image',
+    id,
+    x,
+    y: 120,
+    width: 240,
+    height: 160,
+    rotation: 0,
+    opacity: 1,
+    locked: false,
+    visible: true,
+    src,
+    naturalWidth: 240,
+    naturalHeight: 160,
+    radius: 0,
+    flipH: false,
+    flipV: false,
+    brightness: 0,
+    contrast: 0,
+    saturation: 0,
+    filter: 'none',
+    filterIntensity: 100,
+  }
+}
+
+async function createImageDesign(request: APIRequestContext): Promise<string> {
+  const pages = [
+    {
+      id: 'p1',
+      background: { type: 'solid', color: '#ffffff' },
+      elements: [
+        imageEl('IMG_RED', `data:image/jpeg;base64,${RED_JPEG_B64}`, 120),
+        imageEl('IMG_GREEN', `data:image/jpeg;base64,${GREEN_JPEG_B64}`, 620),
+      ],
+    },
+  ]
+  const res = await request.post(`${BASE}/api/designs`, {
+    data: { name: 'r4 pdf image acceptance', width: 1080, height: 720, pages },
+  })
+  expect(res.status(), `create design: ${await res.text()}`).toBeLessThan(300)
+  return ((await res.json()) as { id: string }).id
+}
+
+test('image-bearing PDF rasterizes baseline AND progressive JPEGs (issue #88 re4)', async ({ page, request }) => {
+  test.setTimeout(180_000)
+
+  let pdftoppm = true
+  try {
+    execFileSync('pdftoppm', ['-v'])
+  } catch {
+    pdftoppm = false
+  }
+  test.skip(!pdftoppm, 'poppler-utils (pdftoppm) not installed on this runner')
+
+  const designId = await createImageDesign(request)
+  await openEditor(page, designId)
+
+  await page.getByLabel('Download').click()
+  const dlg = page.getByRole('dialog')
+  await expect(dlg.getByText('Download your design')).toBeVisible()
+  await dlg.getByRole('button', { name: /^PDF/ }).click()
+  const [download] = await Promise.all([
+    page.waitForEvent('download', { timeout: 150_000 }),
+    dlg.getByRole('button', { name: /^Download/ }).click(),
+  ])
+  const path = (await download.path())!
+
+  const bytes = execFileSync('cat', [path])
+  const doc = bytes.toString('latin1')
+  expect(doc.startsWith('%PDF-1.4')).toBe(true)
+
+  // the baseline JPEG passes through untouched (DCTDecode, single
+  // page — one /Type /Page, no other JPEG sources)
+  expect(doc).toContain('/Filter /DCTDecode')
+  // the image dict is single-wrapped — the `<< << … >>` era made
+  // poppler/Quartz reject the object and render images blank
+  expect(doc).not.toContain('<< <<')
+  // the progressive JPEG is NOT passed through verbatim: it must be
+  // re-encoded (FlateDecode appears only on the re-encoded image —
+  // content streams are uncompressed and fonts are not flated)
+  expect(doc).toContain('/Filter /FlateDecode')
+
+  // ── THE acceptance: poppler rasterizes both image areas ──
+  const prefix = `/tmp/e2e-pdf-img-${Date.now()}`
+  execFileSync('pdftoppm', ['-r', '36', '-png', path, prefix])
+  const png = execFileSync('cat', [`${prefix}-1.png`]).toString('base64')
+
+  // decode in the live page (no Node PNG dependency) and sample the
+  // two image regions: red at design (120,120) 240×160, green at
+  // (620,120) — design px are 1:1 with PDF pt and the renderer's
+  // y-flip puts the box back at the same visual top-left, so at
+  // 36 dpi (page 540×360) a design (x, y, w, h) box maps to (x/2, y/2, w/2, h/2)
+  const stats = await page.evaluate(async (dataUrl: string) => {
+    const img = new Image()
+    img.src = dataUrl
+    await img.decode()
+    const c = document.createElement('canvas')
+    c.width = img.naturalWidth
+    c.height = img.naturalHeight
+    const ctx = c.getContext('2d')!
+    ctx.drawImage(img, 0, 0)
+    const region = (x: number, y: number, w: number, h: number) => {
+      const d = ctx.getImageData(x, y, w, h).data
+      let r = 0, g = 0, b = 0, n = 0
+      for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; n++ }
+      return { r: r / n, g: g / n, b: b / n, n }
+    }
+    return {
+      red: region(60, 60, 120, 80),
+      green: region(310, 60, 120, 80),
+      size: { w: img.naturalWidth, h: img.naturalHeight },
+    }
+  }, `data:image/png;base64,${png}`)
+
+  expect(stats.size.w).toBe(540)
+  // red region really is the red image, not a blank page
+  expect(stats.red.r, `red image region rendered ${JSON.stringify(stats.red)}`).toBeGreaterThan(120)
+  expect(stats.red.g).toBeLessThan(90)
+  // green region really is the (re-encoded progressive) green image
+  expect(stats.green.g, `green image region rendered ${JSON.stringify(stats.green)}`).toBeGreaterThan(110)
+  expect(stats.green.b).toBeLessThan(90)
+})

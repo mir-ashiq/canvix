@@ -4,7 +4,7 @@ import type { PageData } from '@/lib/types'
 import { createChartElement, createShapeElement, createTextElement } from '@/lib/types'
 import { PdfWriter } from './pdf-writer'
 import { collectTextFaces, createFakeTextIo, PdfFontRegistry } from './text-ops'
-import { PdfImageEmbedder, splitPlanes } from './image-embed'
+import { PdfImageEmbedder, jpegPassthroughDict, splitPlanes } from './image-embed'
 import { rotationCm, svgPathToCmds, VectorPageRenderer } from './vector-page'
 
 const fixture = (name: string): Uint8Array =>
@@ -174,8 +174,73 @@ describe('PdfImageEmbedder', () => {
     const doc = latin1(pdf.finalize(root))
     expect(doc).toContain('/Filter /DCTDecode')
     expect(doc).toContain('/Width 20 /Height 10')
+    // v0.31.3 (issue #88, re4): 1-component frame → DeviceGray dict
+    // matching the DCT stream, and NO double-wrapped dictionary —
+    // addStreamObject wraps the bare entries itself; a stray
+    // `<< << … >>` made poppler and macOS Quartz reject the image
+    // object and render every image blank
+    expect(doc).toContain('/ColorSpace /DeviceGray')
+    expect(doc).not.toContain('<< <<')
     // the entropy bytes survive verbatim
     expect(doc).toContain('\u00124V')
+  })
+
+  it('passes 3-component baseline JPEG with a DeviceRGB dict', async () => {
+    // SOF0, 8-bit, 3 components (len 8 + 3×3)
+    const bytes = new Uint8Array([
+      0xff, 0xd8,
+      0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x0a, 0x00, 0x14, 0x03,
+      0xff, 0xda, 0x00, 0x02,
+      0x12, 0x34, 0x56,
+      0xff, 0xd9,
+    ])
+    const b64 = Buffer.from(bytes).toString('base64')
+    const pdf = new PdfWriter()
+    const embedder = new PdfImageEmbedder(pdf)
+    const img = await embedder.embedDataUrl(`data:image/jpeg;base64,${b64}`)
+    expect(img).toMatchObject({ width: 20, height: 10 })
+    const pages = pdf.addObject('<< /Type /Pages /Kids [] /Count 0 >>')
+    const root = pdf.addObject(`<< /Type /Catalog /Pages ${pdf.ref(pages)} >>`)
+    const doc = latin1(pdf.finalize(root))
+    expect(doc).toContain('/Filter /DCTDecode')
+    expect(doc).toContain('/ColorSpace /DeviceRGB')
+    expect(doc).not.toContain('<< <<')
+  })
+
+  it('re-routes progressive (SOF2) JPEGs away from DCTDecode — verbatim they blank in Quartz/poppler', async () => {
+    // SOF2 progressive frame: ISO 32000-1 §7.4.5 allows only SOF0/SOF1
+    // in DCTDecode. In Node the canvas path is unavailable → null
+    // (fail-closed); in the browser it re-encodes as FlateDecode.
+    const bytes = new Uint8Array([
+      0xff, 0xd8,
+      0xff, 0xc2, 0x00, 0x11, 0x08, 0x00, 0x0a, 0x00, 0x14, 0x03,
+      0xff, 0xda, 0x00, 0x02,
+      0x12, 0x34, 0x56,
+      0xff, 0xd9,
+    ])
+    const b64 = Buffer.from(bytes).toString('base64')
+    const pdf = new PdfWriter()
+    const embedder = new PdfImageEmbedder(pdf)
+    const img = await embedder.embedDataUrl(`data:image/jpeg;base64,${b64}`)
+    expect(img).toBeNull()
+    expect(latin1(pdf.finalize(1))).not.toContain('/Filter /DCTDecode')
+  })
+
+  it('re-routes 12-bit, arithmetic-coded and CMYK JPEGs too', async () => {
+    const frame = (marker: number, precision: number, components: number): Uint8Array =>
+      new Uint8Array([
+        0xff, 0xd8,
+        marker, 0x00, 0x0b, precision, 0x00, 0x0a, 0x00, 0x14, components,
+        0xff, 0xda, 0x00, 0x02,
+        0x12, 0x34, 0x56,
+        0xff, 0xd9,
+      ])
+    for (const bytes of [frame(0xc0, 12, 3), frame(0xc9, 8, 3), frame(0xc0, 8, 4)]) {
+      const b64 = Buffer.from(bytes).toString('base64')
+      const pdf = new PdfWriter()
+      const embedder = new PdfImageEmbedder(pdf)
+      expect(await embedder.embedDataUrl(`data:image/jpeg;base64,${b64}`)).toBeNull()
+    }
   })
 
   it('flates canvas pixels with an SMask when alpha is present (round-trip)', async () => {
@@ -190,6 +255,8 @@ describe('PdfImageEmbedder', () => {
     expect(doc).toContain('/Filter /FlateDecode')
     expect(doc).toContain('/SMask')
     expect(doc).toContain('/ColorSpace /DeviceGray')
+    // v0.31.3 (issue #88, re4): no double-wrapped image/SMask dicts
+    expect(doc).not.toContain('<< <<')
 
     // independent round-trip: find the SMask stream and inflate it
     const smaskAt = doc.indexOf('/ColorSpace /DeviceGray')
@@ -210,5 +277,24 @@ describe('PdfImageEmbedder', () => {
     expect(embedder.imageOps(img, 10, 20, 30, 40, 500)).toBe('q 30 0 0 40 10 440 cm /Im7 Do Q')
     expect(embedder.imageOps(img, 10, 20, 30, 40, 500, true, false)).toBe('q -30 0 0 40 40 440 cm /Im7 Do Q')
     expect(embedder.imageOps(img, 10, 20, 30, 40, 500, false, true)).toBe('q 30 0 0 -40 10 480 cm /Im7 Do Q')
+  })
+})
+
+// ── v0.31.3 (issue #88, rough edge 4): the DCTDecode legality gate ──
+
+describe('jpegPassthroughDict — ISO 32000-1 §7.4.5 gating', () => {
+  const frame = (marker: number, precision: number, components: number) => ({ width: 20, height: 10, marker, precision, components })
+
+  it('baseline/extended sequential 8-bit frames pass, dict matches components', () => {
+    expect(jpegPassthroughDict(frame(0xc0, 8, 3))).toBe('/ColorSpace /DeviceRGB')
+    expect(jpegPassthroughDict(frame(0xc1, 8, 1))).toBe('/ColorSpace /DeviceGray')
+  })
+  it('progressive, arithmetic, lossless, 12-bit and CMYK frames re-encode', () => {
+    expect(jpegPassthroughDict(frame(0xc2, 8, 3))).toBeNull() // progressive — the reported case
+    expect(jpegPassthroughDict(frame(0xc9, 8, 3))).toBeNull() // arithmetic sequential
+    expect(jpegPassthroughDict(frame(0xc3, 8, 3))).toBeNull() // lossless
+    expect(jpegPassthroughDict(frame(0xc0, 12, 3))).toBeNull() // 12-bit
+    expect(jpegPassthroughDict(frame(0xc0, 8, 4))).toBeNull() // CMYK — needs APP14 handling, re-encode
+    expect(jpegPassthroughDict(frame(0xc0, 8, 2))).toBeNull() // nonstandard component count
   })
 })

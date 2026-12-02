@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   PdfWriter,
   parseJpegSize,
+  parseJpegSof,
   pdfAlpha,
   pdfEscapeLiteral,
   pdfNum,
@@ -212,5 +213,42 @@ describe('colour helpers', () => {
     expect(pdfAlpha('#FF000080')).toBeCloseTo(0.502, 2)
     expect(pdfAlpha('#FF0000')).toBe(1)
     expect(pdfAlpha('junk')).toBe(1)
+  })
+})
+
+// ── v0.31.3 (issue #88, rough edge 4): SOF facts gate the
+// DCTDecode passthrough — the embedder must know WHICH frame
+// coding it is embedding (progressive SOF2 is out of spec in
+// PDF DCTDecode and blanks in macOS Quartz / poppler).
+
+describe('parseJpegSof — frame facts for the passthrough gate', () => {
+  it('reports marker, precision and components for a baseline frame', () => {
+    const bytes = new Uint8Array([
+      0xff, 0xd8,
+      0xff, 0xe0, 0x00, 0x04, 0x00, 0x00,
+      0xff, 0xc0, 0x00, 0x0b,
+      0x08,       // precision 8
+      0x01, 0x2c, // height 300
+      0x02, 0xd0, // width 720
+      0x03,       // components 3
+    ])
+    expect(parseJpegSof(bytes)).toEqual({ width: 720, height: 300, marker: 0xc0, precision: 8, components: 3 })
+  })
+
+  it('reports progressive SOF2 with its own marker byte', () => {
+    const bytes = new Uint8Array([
+      0xff, 0xd8,
+      0xff, 0xc2, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x20, 0x03,
+    ])
+    expect(parseJpegSof(bytes)).toMatchObject({ marker: 0xc2, precision: 8, components: 3 })
+    expect(parseJpegSof(bytes)).not.toBeNull()
+    // parseJpegSize stays a dims-only view of the same facts
+    expect(parseJpegSize(bytes)).toEqual({ width: 32, height: 16 })
+  })
+
+  it('rejects the same streams parseJpegSize rejects', () => {
+    expect(parseJpegSof(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBeNull()
+    expect(parseJpegSof(new Uint8Array([0xff, 0xd8]))).toBeNull()
+    expect(parseJpegSof(new Uint8Array([0xff, 0xd8, 0xff, 0xda, 0x00, 0x02]))).toBeNull()
   })
 })

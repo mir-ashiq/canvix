@@ -109,11 +109,29 @@ const PRESET_ICONS = [Instagram, Instagram, Presentation, Printer, BadgeCheck, V
 /** v0.26 performance: render children only once the placeholder scrolls
  *  near the viewport. The home page mounts ~370 template cards, each a
  *  full Konva stage — mounting them all at once was the 5–6 s "template
- *  grid takes forever" jank. One shared IntersectionObserver, a cheap
- *  div placeholder, and a generous 600 px rootMargin so cards are ready
- *  BEFORE the user scrolls to them (no visible pop-in on normal scroll
- *  speeds). Falls back to eager rendering when IO is unavailable. */
-function LazyCard({ children, minHeight = 180 }: { children: React.ReactNode; minHeight?: number }) {
+ *  grid takes forever" jank. One shared IntersectionObserver and a
+ *  generous 600 px rootMargin so cards are ready BEFORE the user
+ *  scrolls to them (no visible pop-in on normal scroll speeds).
+ *  Falls back to eager rendering when IO is unavailable.
+ *
+ *  v0.31.4 (issue #124): the placeholder is the card's FINAL
+ *  aspect-ratio box (the caller passes the template's ratio), not a
+ *  180 px stub — the stub's height had nothing to do with the real
+ *  card (a 1080×1920 story card is ~2× taller than it in a 6-col
+ *  grid), so previews mounting during a scroll grew the template
+ *  grid by ~1 000 px and moved the "Projects" scroll target below
+ *  where the smooth scroll had already aimed. With the ratio-reserved
+ *  placeholder (and the card's text rows living OUTSIDE the lazy
+ *  boundary), a card's height is identical before and after mount. */
+function LazyCard({
+  children,
+  aspectRatio,
+  minHeight = 180,
+}: {
+  children: React.ReactNode
+  aspectRatio?: string
+  minHeight?: number
+}) {
   const ref = useRef<HTMLDivElement>(null)
   // lazy init in the state ctor — renders eagerly when IO is unavailable;
   // otherwise starts hidden and flips visible from the observer callback
@@ -134,10 +152,16 @@ function LazyCard({ children, minHeight = 180 }: { children: React.ReactNode; mi
     io.observe(el)
     return () => io.disconnect()
   }, [visible])
+  if (visible) return <>{children}</>
   return (
-    <div ref={ref} style={!visible ? { minHeight } : undefined}>
-      {visible ? children : null}
-    </div>
+    <div
+      ref={ref}
+      aria-hidden="true"
+      // the exact classes of the real preview box (the template card
+      // above) so the reserved height matches to the pixel
+      className="rounded-xl border border-white/10 shadow-lg shadow-black/30 bg-[#0F1015]"
+      style={aspectRatio ? { aspectRatio } : { minHeight }}
+    />
   )
 }
 
@@ -771,13 +795,19 @@ export function Dashboard() {
           </div>
           <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6 gap-4">
             {filteredTemplates.map((t) => (
-              <LazyCard key={t.slug}>
-                <button
-                  onClick={() => startFromTemplate(t)}
-                  disabled={creating}
-                  className="group text-left w-full"
-                  aria-label={`Open template ${t.name}`}
-                >
+              <button
+                key={t.slug}
+                onClick={() => startFromTemplate(t)}
+                disabled={creating}
+                className="group text-left w-full"
+                aria-label={`Open template ${t.name}`}
+              >
+                {/* v0.31.4 (issue #124): only the Konva preview is
+                    deferred — the aspect box and the text rows below
+                    are the card's permanent layout, so mounting
+                    previews can never move the grid (and the Projects
+                    scroll target) */}
+                <LazyCard aspectRatio={`${t.width} / ${t.height}`}>
                   <div
                     className="relative rounded-xl overflow-hidden border border-white/10 shadow-lg shadow-black/30 group-hover:shadow-xl group-hover:-translate-y-0.5 transition-all bg-[#0F1015]"
                     style={{ aspectRatio: `${t.width} / ${t.height}` }}
@@ -801,10 +831,10 @@ export function Dashboard() {
                       </span>
                     ) : null}
                   </div>
-                  <div className="mt-2 text-sm font-medium truncate text-white/85 group-hover:text-[#A78BFA] transition-colors">{t.name}</div>
-                  <div className="text-xs text-white/40">{t.width} × {t.height}</div>
-                </button>
-              </LazyCard>
+                </LazyCard>
+                <div className="mt-2 text-sm font-medium truncate text-white/85 group-hover:text-[#A78BFA] transition-colors">{t.name}</div>
+                <div className="text-xs text-white/40">{t.width} × {t.height}</div>
+              </button>
             ))}
           </div>
         </section>

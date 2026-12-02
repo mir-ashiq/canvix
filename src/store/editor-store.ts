@@ -103,6 +103,13 @@ interface EditorState {
   saving: boolean
   /** increments on every content mutation — used by autosave */
   version: number
+  /** v0.31.2 (issue #122): the editor `version` whose snapshot the last
+   *  successful save acknowledged. markSaved() compares it against the
+   *  live `version` — edits made while that save was in flight keep the
+   *  document dirty so a follow-up save actually happens (the old
+   *  unconditional dirty:false lost them). Also a debounce-effect dep:
+   *  its change re-arms the follow-up timer. */
+  savedVersion: number
 
   // canva-2026 chrome
   /** read-only toggle (top bar) — viewing wins over any tool. v0.11.6:
@@ -282,7 +289,10 @@ interface EditorState {
   // panels & save
   setPanel: (p: PanelId) => void
   markSaving: () => void
-  markSaved: () => void
+  /** v0.31.2 (issue #122): acknowledges the editor version whose snapshot
+   *  a successful save persisted — edits with a higher version (made while
+   *  that save was in flight) keep the document dirty */
+  markSaved: (version: number) => void
 }
 
 const clone = <T,>(v: T): T => (typeof structuredClone === 'function' ? structuredClone(v) : JSON.parse(JSON.stringify(v)))
@@ -324,6 +334,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   savedAt: null,
   saving: false,
   version: 0,
+  savedVersion: 0,
 
   editingMode: 'editing',
   previewOpen: false,
@@ -373,6 +384,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       dirty: false,
       savedAt: Date.now(),
       saving: false,
+      // v0.31.2 (issue #122): the freshly loaded document IS the server
+      // state — acknowledge the current version so markSaved arithmetic
+      // starts from a truthful baseline
+      savedVersion: get().version,
       previewOpen: false,
       tool: 'select',
       cropTargetId: null,
@@ -1390,7 +1405,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   markSaving: () => set({ saving: true }),
-  markSaved: () => set({ saving: false, dirty: false, savedAt: Date.now() }),
+  // v0.31.2 (issue #122): a save response only acknowledges the snapshot its
+  // request carried. Clearing `dirty` unconditionally here is what lost
+  // moves made while the save was in flight — the follow-up save was both
+  // unnecessary (dirty false) and impossible (the in-flight guard had eaten
+  // the debounced attempt). Keep newer edits dirty; the debounce effect
+  // re-arms on the savedVersion change.
+  markSaved: (v) =>
+    set((s) => ({ saving: false, dirty: s.version > v, savedAt: Date.now(), savedVersion: v })),
 }))
 
 // ── selectors ────────────────────────────────────────────────

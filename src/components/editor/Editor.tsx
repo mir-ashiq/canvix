@@ -99,6 +99,8 @@ export default function Editor() {
   const dirty = useEditorStore((s) => s.dirty)
   const saving = useEditorStore((s) => s.saving)
   const version = useEditorStore((s) => s.version)
+  // v0.31.2 (issue #122): debounce dep — see the autosave effect below
+  const savedVersion = useEditorStore((s) => s.savedVersion)
   const isMobile = useIsMobile()
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const selectedIds = useEditorStore((s) => s.selectedIds)
@@ -169,10 +171,14 @@ export default function Editor() {
   }, [])
 
   const save = useCallback(
-    async (withThumbnail: boolean) => {
+    async (withThumbnail: boolean): Promise<boolean> => {
       const state = useEditorStore.getState()
-      if (!state.designId || state.saving || state.readOnly) return
+      if (!state.designId || state.saving || state.readOnly) return false
       state.markSaving()
+      // v0.31.2 (issue #122): the version this request's snapshot was built
+      // from — the response below acknowledges exactly it, not whatever the
+      // store holds by then (edits made while this save is in flight)
+      const ackVersion = state.version
       try {
         let thumbnail: string | null = null
         if (withThumbnail) {
@@ -229,10 +235,12 @@ export default function Editor() {
           })
         }
         useEditorStore.getState().setBaseUpdatedAt(saved.updatedAt ?? null)
-        useEditorStore.getState().markSaved()
+        useEditorStore.getState().markSaved(ackVersion)
+        return true
       } catch (err) {
         console.error('Autosave failed', err)
         useEditorStore.setState({ saving: false })
+        return false
       }
       // v0.10: keep the offline mirror fresh whether the save landed or not
       void persistOfflineDoc()
@@ -240,12 +248,17 @@ export default function Editor() {
     [persistOfflineDoc]
   )
 
-  // debounced autosave on changes
+  // debounced autosave on changes. v0.31.2 (issue #122): savedVersion is a
+  // dep on purpose — a save that completes while newer edits exist leaves
+  // dirty true, and this re-arms the follow-up timer. The old code's
+  // debounced attempt had fired into the in-flight guard while the first
+  // save was pending (a silent no-op), and markSaved then cleared dirty,
+  // so the second move was never persisted.
   useEffect(() => {
     if (!dirty || !designId) return
     const t = setTimeout(() => void save(true), 1600)
     return () => clearTimeout(t)
-  }, [dirty, designId, version, save])
+  }, [dirty, designId, version, save, savedVersion])
 
   // v0.10: offline mirror — persist the working document (debounced) on
   // every content mutation so a crash/reload/offline spell loses nothing
@@ -314,8 +327,12 @@ export default function Editor() {
       }
       if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault()
-        void save(true)
-        toast({ title: 'Design saved' })
+        // v0.31.2 (issue #122): success only after acknowledgment — the old
+        // optimistic toast claimed "saved" even when the in-flight guard
+        // skipped the save (or the request later failed)
+        void save(true).then((saved) => {
+          if (saved) toast({ title: 'Design saved' })
+        })
         return
       }
       if (mod && e.key.toLowerCase() === 'd') {
@@ -518,7 +535,7 @@ export default function Editor() {
 
   return (
     <div className="h-screen w-full flex flex-col bg-[#0F1015] overflow-hidden">
-      <TopBar onSave={() => save(true)} onShortcuts={() => setShortcutsOpen(true)} />
+      <TopBar onSave={async () => { await save(true) }} onShortcuts={() => setShortcutsOpen(true)} />
       {readOnly && (
         <div className="flex items-center justify-center gap-2 bg-[#3B2A00] border-b border-[#F59E0B]/25 px-4 py-1.5 text-[12px] text-[#FBBF24]" role="status">
           <Eye size={13} /> View-only — this design belongs to another account. Sign in as its owner to edit it.

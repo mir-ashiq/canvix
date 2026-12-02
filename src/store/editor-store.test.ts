@@ -289,3 +289,63 @@ describe('applyRemoteOp HLC gates (v0.10)', () => {
     expect(useEditorStore.getState().pages[0].tombstones?.t1).toBeTruthy()
   })
 })
+
+// ─────────────────────────────────────────────────────────────
+// v0.31.2 (issue #122): version-aware save acknowledgment
+//
+// A save response acknowledges the snapshot its REQUEST carried — the
+// editor version at save start, not the live one. markSaved(v) must
+// keep the document dirty when newer edits (higher version) happened
+// while that save was in flight, so the debounced follow-up fires;
+// clearing dirty unconditionally is what lost the second move.
+// ─────────────────────────────────────────────────────────────
+describe('markSaved version acknowledgment (v0.31.2, issue #122)', () => {
+  beforeEach(() => {
+    useEditorStore.setState({ saving: false, dirty: false, version: 0, savedVersion: 0 })
+  })
+
+  it('a save that covers every edit clears the dirty flag', () => {
+    useEditorStore.setState({ saving: true, dirty: true, version: 3 })
+    useEditorStore.getState().markSaved(3)
+    const s = useEditorStore.getState()
+    expect(s.saving).toBe(false)
+    expect(s.dirty).toBe(false)
+    expect(s.savedVersion).toBe(3)
+  })
+
+  it('edits made while the save was in flight keep the document dirty', () => {
+    // save started at version 3; a move during the flight bumped to 4
+    useEditorStore.setState({ saving: true, dirty: true, version: 4 })
+    useEditorStore.getState().markSaved(3)
+    const s = useEditorStore.getState()
+    expect(s.saving).toBe(false)
+    // the old unconditional dirty:false lost this edit — the linchpin
+    expect(s.dirty).toBe(true)
+    expect(s.savedVersion).toBe(3)
+  })
+
+  it('savedVersion always advances to the acknowledged version (the debounce re-arm signal)', () => {
+    useEditorStore.setState({ saving: true, dirty: true, version: 4, savedVersion: 2 })
+    useEditorStore.getState().markSaved(3)
+    expect(useEditorStore.getState().savedVersion).toBe(3)
+  })
+
+  it('loadDesign resets the baseline so a fresh document is not born dirty', () => {
+    useEditorStore.setState({ version: 7, savedVersion: 2, dirty: true, saving: true })
+    useEditorStore.getState().loadDesign({
+      id: 'd1',
+      name: 'fresh',
+      width: 1080,
+      height: 720,
+      pages: [{ id: 'p1', background: { type: 'solid', color: '#FFFFFF' }, elements: [] }],
+      thumbnail: null,
+      source: 'user',
+      createdAt: '2026-12-02T00:00:00.000Z',
+      updatedAt: '2026-12-02T00:00:00.000Z',
+    })
+    const s = useEditorStore.getState()
+    expect(s.dirty).toBe(false)
+    expect(s.saving).toBe(false)
+    expect(s.savedVersion).toBe(7)
+  })
+})

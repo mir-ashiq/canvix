@@ -119,7 +119,7 @@ test('dragging an image resize handle persists the new dimensions (issue #125)',
   // 4. save and read the DOCUMENT (the reporter: the saved doc kept
   //    the old 240×180 while the editor showed the resize)
   await page.keyboard.press('Control+S')
-  await expect(page.getByText('Design saved')).toBeVisible({ timeout: 15_000 })
+  await expect(page.getByText('Design saved', { exact: true })).toBeVisible({ timeout: 15_000 })
   const after = await fetchImg(page, designId)
   expect(after.width, `width must grow past ${IMG.width} (got ${after.width})`).toBeGreaterThan(IMG.width + 30)
   expect(after.height, `height must grow past ${IMG.height} (got ${after.height})`).toBeGreaterThan(IMG.height + 20)

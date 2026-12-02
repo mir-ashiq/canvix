@@ -173,27 +173,36 @@ test.describe('Wave 2 — assets & templates', () => {
     await page.getByRole('button', { name: /start designing/i }).first().click()
     await expect(page.getByLabel('Create a design')).toBeVisible()
 
-    // v0.26 lazy mounting: every template in "All" owns a grid slot (a
-    // LazyCard wrapper div), but only cards near the viewport mount their
-    // button — mounting all ~370 Konva stages at once was seconds of jank.
-    // So the library SIZE is the slot count, and this test asserts both
-    // halves of the contract: the full listing is present in the DOM, and
-    // scrolling progressively mounts more of it.
+    // v0.26 lazy mounting: every template in "All" owns a grid slot —
+    // since v0.31.4 (issue #124) a slot is either the mounted <button>
+    // card or its aspect-ratio placeholder <div> (the placeholder is
+    // the card's final height, so mounting never moves the grid) —
+    // and only cards near the viewport mount their Konva preview;
+    // mounting all ~370 at once was seconds of jank. The library SIZE
+    // is the slot count, and this test asserts both halves of the
+    // contract: the full listing is present in the DOM, and scrolling
+    // progressively mounts more of it.
     const grid = page.locator('section:has(h2:text("Templates")) div.mt-4.grid')
     await expect(grid).toBeVisible()
-    const slots = await grid.locator('> div').count()
+    const slots = await grid.locator('> *').count()
     expect(slots).toBeGreaterThanOrEqual(300)
 
-    // the mounted subset carries the open-template affordance…
+    // the mounted subset carries a live Konva preview (a <canvas> in
+    // the card); the rest are aspect-accurate placeholders — v0.31.4
+    // (issue #124) moved the lazy boundary INSIDE the card: the
+    // button, its aspect box and text rows are permanent layout, so
+    // "mounted" is the preview, not the card
     const cards = grid.locator('[aria-label^="Open template"]')
     await expect(cards.first()).toBeVisible()
-    const mounted = await cards.count()
-    expect(mounted).toBeGreaterThanOrEqual(12)
+    const mounted = grid.locator('[aria-label^="Open template"] canvas')
+    await expect(mounted.first()).toBeVisible()
+    const mountedNow = await mounted.count()
+    expect(mountedNow).toBeGreaterThanOrEqual(12)
 
     // …and lazy mounting is real: one wheel of scrolling mounts more
     await page.mouse.wheel(0, 2400)
     await page.waitForTimeout(500)
-    expect(await cards.count()).toBeGreaterThan(mounted)
+    expect(await mounted.count()).toBeGreaterThan(mountedNow)
 
     // a computed variant exists: Aurora colourway of the first template.
     // Variants are appended AFTER the 122 originals, so the viewport has

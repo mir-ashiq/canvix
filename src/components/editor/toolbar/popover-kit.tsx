@@ -46,7 +46,10 @@ export function ToolbarPopover({
       <span onClick={() => setOpen((v) => !v)}>{trigger(open)}</span>
       {open && pos && (
         <>
-          <div className="fixed inset-0 z-[60]" onClick={() => setOpen(false)} onContextMenu={(e) => { e.preventDefault(); setOpen(false) }} />
+          {/* v0.31.2 (issue #121): z-[70] like ColorMenu's backdrop, so the
+              fixed z-80 .cv-pop panel (globals.css) paints above it — the
+              old z-[60] pair left the clipped panel behind its own backdrop */}
+          <div className="fixed inset-0 z-[70]" onClick={() => setOpen(false)} onContextMenu={(e) => { e.preventDefault(); setOpen(false) }} />
           <div className="cv-pop" style={{ left: pos.x, top: pos.y, minWidth: width }}>
             {title && <div className="text-[12px] font-bold text-white/90 mb-2.5">{title}</div>}
             {children}

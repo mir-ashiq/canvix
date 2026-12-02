@@ -229,10 +229,17 @@
 .cv-tbtn[data-dim="true"] { color: var(--cv-text-3); }
 .cv-tbtn:disabled { opacity: 0.4; pointer-events: none; }
 
-/* popover panels (spacing / transparency / position) */
+/* popover panels (spacing / transparency / position / alignment).
+ * v0.31.2 (issue #121): fixed, like .cv-menu — the panel is anchored
+ * with viewport coordinates (ToolbarPopover measures the trigger with
+ * getBoundingClientRect), and as an absolute child of the context
+ * toolbar it was doubly broken: clipped away entirely by the toolbar
+ * row's overflow-hidden (the 56px header clips everything below it)
+ * and offset by the wrapper's own position. z 80 keeps the same
+ * layer as .cv-menu, above its z-[70] backdrop. */
 .cv-pop {
-  position: absolute;
-  z-index: 60;
+  position: fixed;
+  z-index: 80;
   background: #1e1f26;
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 14px;

@@ -190,6 +190,12 @@ export default function Editor() {
           body: JSON.stringify({
             name: state.designName,
             pages: state.pages,
+            // v0.31.2 (issue #123): the canvas dimensions are document
+            // truth, saved like `name` — Magic Resize updates them in the
+            // store, and the save used to carry only the relaid pages, so
+            // the reopened canvas kept the old size with moved elements
+            width: state.width,
+            height: state.height,
             baseUpdatedAt: state.baseUpdatedAt,
             ...(thumbnail ? { thumbnail } : {}),
             // v0.32.1: the apply flow's pending contract rides THIS save —

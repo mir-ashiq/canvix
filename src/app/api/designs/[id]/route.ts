@@ -66,7 +66,10 @@ async function __canvix_get(req: NextRequest, { params }: { params: Promise<{ id
   }
 }
 
-// PUT /api/designs/[id] — save design (name / pages / thumbnail)
+// PUT /api/designs/[id] — save design (name / pages / width / height /
+// thumbnail). v0.31.2 (issue #123): width/height ride the same save the
+// editor always sent, so Magic Resize in place persists the new canvas
+// size together with the relaid pages.
 // v0.9: ownerless designs stay link-editable; owned designs only save
 // for their owner (403 otherwise). v0.9.1: same-origin enforced (CSRF).
 // v0.10 offline merge: the body may carry `baseUpdatedAt` — the server
@@ -103,6 +106,19 @@ async function __canvix_put(req: NextRequest, { params }: { params: Promise<{ id
     if (typeof body.name === 'string' && body.name.trim()) data.name = body.name.trim().slice(0, 120)
     if (body.pages !== undefined) data.pages = toPages(body.pages)
     if (body.thumbnail !== undefined) data.thumbnail = typeof body.thumbnail === 'string' ? body.thumbnail : null
+
+    // v0.31.2 (issue #123): Magic Resize in place changes the canvas
+    // dimensions — persist them in the SAME design update as the relaid
+    // pages. They used to live in memory only (the editor never sent
+    // them), so the reopened canvas kept the old size while its elements
+    // sat at the new coordinates. Finite positive numbers, rounded — the
+    // same normalization the creation route applies. Last writer wins
+    // for the dimensions on a divergent save: pages merge by HLC stamps,
+    // the canvas size itself has no stamps to merge.
+    const resizeW = Number(body.width)
+    const resizeH = Number(body.height)
+    if (body.width !== undefined && Number.isFinite(resizeW) && resizeW > 0) data.width = Math.round(resizeW)
+    if (body.height !== undefined && Number.isFinite(resizeH) && resizeH > 0) data.height = Math.round(resizeH)
 
     // ── v0.10 divergence check ──────────────────────────────────
     const baseUpdatedAt =

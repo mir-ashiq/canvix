@@ -1,6 +1,6 @@
 'use client'
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   Search,
   Plus,
@@ -98,13 +98,45 @@ import { useIsMobile } from '@/hooks/use-mobile'
 
 const PROJECTS_FIRST_KEY = 'canvix-dashboard-projects-first'
 
-function readProjectsFirst() {
+/**
+ * "Show projects first" as an external store for useSyncExternalStore —
+ * the React pattern for state owned by the platform instead of React.
+ * localStorage is the source of truth: the toggle writes it and pings
+ * the subscribers, and a cross-tab change arrives as a 'storage' event.
+ * The server snapshot is false, so hydration renders the default order
+ * and the saved order applies after mount — no setState-in-effect, no
+ * hydration mismatch.
+ */
+const projectsFirstListeners = new Set<() => void>()
+
+function subscribeProjectsFirst(listener: () => void) {
+  projectsFirstListeners.add(listener)
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === PROJECTS_FIRST_KEY) listener()
+  }
+  window.addEventListener('storage', onStorage)
+  return () => {
+    projectsFirstListeners.delete(listener)
+    window.removeEventListener('storage', onStorage)
+  }
+}
+
+function readProjectsFirst(): boolean {
   if (typeof window === 'undefined') return false
   try {
     return window.localStorage.getItem(PROJECTS_FIRST_KEY) === 'true'
   } catch {
     return false
   }
+}
+
+function writeProjectsFirst(value: boolean) {
+  try {
+    window.localStorage.setItem(PROJECTS_FIRST_KEY, String(value))
+  } catch {
+    // The preference still applies to this tab; it just won't persist.
+  }
+  for (const listener of projectsFirstListeners) listener()
 }
 
 const CATEGORY_ICONS: Record<string, typeof Presentation> = {
@@ -283,24 +315,13 @@ export function Dashboard() {
   // v0.4: trash + sort
   const [trashOpen, setTrashOpen] = useState(false)
   const [trash, setTrash] = useState<DesignMeta[] | null>(null)
-  const [projectsFirst, setProjectsFirst] = useState(false)
-  // Read localStorage only AFTER mount: the initializer runs during
-  // server render (false) and again during hydration — a 'true' there
-  // would render a different section order than the server HTML and
-  // fail hydration. One post-mount sync is invisible next to the
-  // design list's own loading state.
-  useEffect(() => {
-    setProjectsFirst(readProjectsFirst())
-  }, [])
+  // issue #129: localStorage-backed layout preference — see the store
+  // above the component. useSyncExternalStore handles the whole
+  // lifecycle: false on the server (hydration matches), the saved
+  // value on the client after mount, live updates from the toggle
+  // and from other tabs.
+  const projectsFirst = useSyncExternalStore(subscribeProjectsFirst, readProjectsFirst, () => false)
   const sectionOrder = projectsFirst ? ['projects', 'discovery'] : ['discovery', 'projects']
-  const updateProjectsFirst = (checked: boolean) => {
-    setProjectsFirst(checked)
-    try {
-      window.localStorage.setItem(PROJECTS_FIRST_KEY, String(checked))
-    } catch {
-      // The preference still works for the open dashboard.
-    }
-  }
 
   const [sort, setSort] = useState<'recent' | 'name'>('recent')
   // v0.14 (D6): the create/rename folder dialog (one dialog, two modes)
@@ -719,7 +740,7 @@ export function Dashboard() {
                   </>
                 )}
                 <div className="my-1 border-t border-white/[0.07]" />
-                <DropdownMenuCheckboxItem checked={projectsFirst} onCheckedChange={updateProjectsFirst}>
+                <DropdownMenuCheckboxItem checked={projectsFirst} onCheckedChange={writeProjectsFirst}>
                   Show projects first
                 </DropdownMenuCheckboxItem>
                 <DropdownMenuItem className="gap-2" onClick={() => setHelpOpen(true)}>

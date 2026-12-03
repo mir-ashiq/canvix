@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Search,
   Plus,
@@ -85,6 +85,7 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuCheckboxItem,
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuSub,
@@ -94,6 +95,17 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { toast } from '@/hooks/use-toast'
 import { useIsMobile } from '@/hooks/use-mobile'
+
+const PROJECTS_FIRST_KEY = 'canvix-dashboard-projects-first'
+
+function readProjectsFirst() {
+  if (typeof window === 'undefined') return false
+  try {
+    return window.localStorage.getItem(PROJECTS_FIRST_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
 
 const CATEGORY_ICONS: Record<string, typeof Presentation> = {
   social: Instagram,
@@ -271,6 +283,25 @@ export function Dashboard() {
   // v0.4: trash + sort
   const [trashOpen, setTrashOpen] = useState(false)
   const [trash, setTrash] = useState<DesignMeta[] | null>(null)
+  const [projectsFirst, setProjectsFirst] = useState(false)
+  // Read localStorage only AFTER mount: the initializer runs during
+  // server render (false) and again during hydration — a 'true' there
+  // would render a different section order than the server HTML and
+  // fail hydration. One post-mount sync is invisible next to the
+  // design list's own loading state.
+  useEffect(() => {
+    setProjectsFirst(readProjectsFirst())
+  }, [])
+  const sectionOrder = projectsFirst ? ['projects', 'discovery'] : ['discovery', 'projects']
+  const updateProjectsFirst = (checked: boolean) => {
+    setProjectsFirst(checked)
+    try {
+      window.localStorage.setItem(PROJECTS_FIRST_KEY, String(checked))
+    } catch {
+      // The preference still works for the open dashboard.
+    }
+  }
+
   const [sort, setSort] = useState<'recent' | 'name'>('recent')
   // v0.14 (D6): the create/rename folder dialog (one dialog, two modes)
   const [folderDialog, setFolderDialog] = useState<
@@ -688,6 +719,9 @@ export function Dashboard() {
                   </>
                 )}
                 <div className="my-1 border-t border-white/[0.07]" />
+                <DropdownMenuCheckboxItem checked={projectsFirst} onCheckedChange={updateProjectsFirst}>
+                  Show projects first
+                </DropdownMenuCheckboxItem>
                 <DropdownMenuItem className="gap-2" onClick={() => setHelpOpen(true)}>
                   <CircleHelp size={14} /> Help &amp; shortcuts
                 </DropdownMenuItem>
@@ -719,396 +753,403 @@ export function Dashboard() {
           <p className="mt-2 text-center text-sm text-white/50">Free, open-source, and yours forever.</p>
         </section>
 
-        {/* ── Start a new design ── */}
-        <section className="pt-6">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xl font-bold">Start a new design</h2>
-          </div>
-          <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-9 gap-3">
-            {PRESET_SIZES.map((preset, i) => {
-              const Icon = PRESET_ICONS[i % PRESET_ICONS.length]
-              return (
+        {sectionOrder.map((section) => section === 'discovery' ? (
+          <Fragment key={section}>
+            {/* ── Start a new design ── */}
+            <section className={projectsFirst ? 'pt-12' : 'pt-6'}>
+              <div className="flex items-center justify-between">
+                <h2 className="text-xl font-bold">Start a new design</h2>
+              </div>
+              <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-9 gap-3">
+                {PRESET_SIZES.map((preset, i) => {
+                  const Icon = PRESET_ICONS[i % PRESET_ICONS.length]
+                  return (
+                    <button
+                      key={preset.name}
+                      onClick={() => startBlank(preset.width, preset.height, preset.name)}
+                      disabled={creating}
+                      className="group flex flex-col items-center gap-2 rounded-2xl border border-white/10 bg-[#16171D] p-4 hover:border-[#7630D7]/60 hover:bg-[#1C1E28] transition-all disabled:opacity-50"
+                      aria-label={`Create ${preset.name}`}
+                    >
+                      <span className="h-10 w-10 rounded-xl bg-brand-gradient-soft text-[#A78BFA] flex items-center justify-center group-hover:scale-110 transition-transform">
+                        <Icon size={19} />
+                      </span>
+                      <span className="text-[13px] font-semibold text-center leading-tight">{preset.name}</span>
+                      <span className="text-[11px] text-white/40">{preset.hint}</span>
+                    </button>
+                  )
+                })}
                 <button
-                  key={preset.name}
-                  onClick={() => startBlank(preset.width, preset.height, preset.name)}
+                  onClick={() => { setSizesOpen(true); setSizeQuery('') }}
                   disabled={creating}
-                  className="group flex flex-col items-center gap-2 rounded-2xl border border-white/10 bg-[#16171D] p-4 hover:border-[#7630D7]/60 hover:bg-[#1C1E28] transition-all disabled:opacity-50"
-                  aria-label={`Create ${preset.name}`}
+                  className="group flex flex-col items-center gap-2 rounded-2xl border border-dashed border-white/20 bg-transparent p-4 hover:border-[#7630D7]/60 hover:bg-[#1C1E28] transition-all disabled:opacity-50"
+                  aria-label="Browse all design sizes"
                 >
                   <span className="h-10 w-10 rounded-xl bg-brand-gradient-soft text-[#A78BFA] flex items-center justify-center group-hover:scale-110 transition-transform">
-                    <Icon size={19} />
+                    <Maximize size={19} />
                   </span>
-                  <span className="text-[13px] font-semibold text-center leading-tight">{preset.name}</span>
-                  <span className="text-[11px] text-white/40">{preset.hint}</span>
+                  <span className="text-[13px] font-semibold text-center leading-tight">More sizes</span>
+                  <span className="text-[11px] text-white/40">60+ presets</span>
                 </button>
-              )
-            })}
-            <button
-              onClick={() => { setSizesOpen(true); setSizeQuery('') }}
-              disabled={creating}
-              className="group flex flex-col items-center gap-2 rounded-2xl border border-dashed border-white/20 bg-transparent p-4 hover:border-[#7630D7]/60 hover:bg-[#1C1E28] transition-all disabled:opacity-50"
-              aria-label="Browse all design sizes"
-            >
-              <span className="h-10 w-10 rounded-xl bg-brand-gradient-soft text-[#A78BFA] flex items-center justify-center group-hover:scale-110 transition-transform">
-                <Maximize size={19} />
-              </span>
-              <span className="text-[13px] font-semibold text-center leading-tight">More sizes</span>
-              <span className="text-[11px] text-white/40">60+ presets</span>
-            </button>
-          </div>
-        </section>
+              </div>
+            </section>
 
-        {/* ── Templates ── */}
-        <section id="cv-templates" className="pt-12 scroll-mt-20">
-          <div className="flex items-center justify-between flex-wrap gap-3">
-            <h2 className="text-xl font-bold">Templates</h2>
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                onClick={() => setCategory('all')}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium border transition-colors',
-                  category === 'all'
-                    ? 'bg-[#7630D7] text-white border-transparent'
-                    : 'bg-transparent border-white/12 text-white/60 hover:border-white/30 hover:text-white'
-                )}
-              >
-                <LayoutGrid size={14} /> All
-              </button>
-              {TEMPLATE_CATEGORIES.map((c) => {
-                const Icon = CATEGORY_ICONS[c.id] ?? LayoutGrid
-                return (
+            {/* ── Templates ── */}
+            <section id="cv-templates" className="pt-12 scroll-mt-20">
+              <div className="flex items-center justify-between flex-wrap gap-3">
+                <h2 className="text-xl font-bold">Templates</h2>
+                <div className="flex items-center gap-2 flex-wrap">
                   <button
-                    key={c.id}
-                    onClick={() => setCategory(c.id)}
+                    onClick={() => setCategory('all')}
                     className={cn(
                       'inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium border transition-colors',
-                      category === c.id
+                      category === 'all'
                         ? 'bg-[#7630D7] text-white border-transparent'
                         : 'bg-transparent border-white/12 text-white/60 hover:border-white/30 hover:text-white'
                     )}
                   >
-                    <Icon size={14} /> {c.label}
+                    <LayoutGrid size={14} /> All
                   </button>
-                )
-              })}
-            </div>
-          </div>
-          <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-            {filteredTemplates.map((t) => (
-              <button
-                key={t.slug}
-                onClick={() => startFromTemplate(t)}
-                disabled={creating}
-                className="group text-left w-full"
-                aria-label={`Open template ${t.name}`}
-              >
-                {/* v0.31.4 (issue #124): only the Konva preview is
-                    deferred — the aspect box and the text rows below
-                    are the card's permanent layout, so mounting
-                    previews can never move the grid (and the Projects
-                    scroll target) */}
-                <LazyCard aspectRatio={`${t.width} / ${t.height}`}>
-                  <div
-                    className="relative rounded-xl overflow-hidden border border-white/10 shadow-lg shadow-black/30 group-hover:shadow-xl group-hover:-translate-y-0.5 transition-all bg-[#0F1015]"
-                    style={{ aspectRatio: `${t.width} / ${t.height}` }}
-                  >
-                    <DesignPreview page={t.pages[0]} width={t.width} height={t.height} />
-                    <div className="absolute inset-0 bg-[#7630D7]/0 group-hover:bg-[#7630D7]/15 transition-colors" />
-                    <span className="absolute top-2 right-2 h-6 w-6 rounded-full bg-[#7630D7] text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                      <Plus size={14} />
-                    </span>
-                    {/* v0.17 (Wave 2): smart templates offer CSV bulk fill */}
-                    {t.fields?.length ? (
-                      <span
-                        role="button"
-                        tabIndex={0}
-                        onClick={(e) => { e.stopPropagation(); setCsvTarget(t); setCsvText('') }}
-                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); setCsvTarget(t); setCsvText('') } }}
-                        className="absolute top-2 left-2 h-7 px-2 rounded-full bg-[#02C0CC] text-[#083344] text-[10px] font-bold flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                        title="Bulk-fill with CSV"
+                  {TEMPLATE_CATEGORIES.map((c) => {
+                    const Icon = CATEGORY_ICONS[c.id] ?? LayoutGrid
+                    return (
+                      <button
+                        key={c.id}
+                        onClick={() => setCategory(c.id)}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium border transition-colors',
+                          category === c.id
+                            ? 'bg-[#7630D7] text-white border-transparent'
+                            : 'bg-transparent border-white/12 text-white/60 hover:border-white/30 hover:text-white'
+                        )}
                       >
-                        <FileSpreadsheet size={12} /> CSV
-                      </span>
-                    ) : null}
-                  </div>
-                </LazyCard>
-                <div className="mt-2 text-sm font-medium truncate text-white/85 group-hover:text-[#A78BFA] transition-colors">{t.name}</div>
-                <div className="text-xs text-white/40">{t.width} × {t.height}</div>
-              </button>
-            ))}
-          </div>
-        </section>
-
-        {/* ── Brand kit ── */}
-        <section id="cv-brand" className="pt-12 scroll-mt-20">
-          <h2 className="text-xl font-bold">Brand kit</h2>
-          <div className="mt-4 rounded-2xl border border-white/10 bg-[#16171D] p-5 flex flex-col sm:flex-row items-center gap-6">
-            <div className="flex gap-2">
-              {(['#7630D7', '#02C0CC', '#FF5C8A', '#1F142E', '#FFD166'] as const).map((c) => (
-                <span key={c} className="h-10 w-10 rounded-xl border border-white/15" style={{ background: c }} aria-label={`Brand color ${c}`} />
-              ))}
-            </div>
-            <div className="flex-1 text-center sm:text-left">
-              <div className="text-sm font-semibold">Set your brand colors &amp; fonts in the editor</div>
-              <div className="text-xs text-white/40 mt-0.5">Open any design → Brand tab. Saved locally, applied anywhere.</div>
-            </div>
-            <Button
-              variant="outline"
-              className="rounded-xl border-white/15 bg-transparent text-white hover:bg-white/10 hover:text-white"
-              onClick={() => {
-                const first = filteredDesigns[0] ?? null
-                if (first) void openDesign(first.id)
-                else toast({ title: 'Open a design first, then click the Brand tab' })
-              }}
-            >
-              Open editor
-            </Button>
-          </div>
-        </section>
-
-        {/* ── AI agents (MCP) ── */}
-        <McpCard />
-
-        {/* ── v0.8: database setup banner (host switch / missing migration) ── */}
-        {dbIssue && (
-          <section className="mt-6 rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 flex items-start gap-3">
-            <AlertTriangle className="size-5 text-amber-300 shrink-0 mt-0.5" />
-            <div className="text-sm">
-              <p className="font-semibold text-amber-200">Database needs attention</p>
-              <p className="text-white/70 mt-1">
-                Designs and templates can’t be saved until the database is set up on this host.
-                Run <code className="rounded bg-black/40 px-1.5 py-0.5 text-amber-200">npm run db:setup</code> in the project
-                (migrations + template seed), then reload. Full diagnosis:{' '}
-                <a href="/api/health" target="_blank" rel="noreferrer" className="underline text-amber-200 hover:text-amber-100">
-                  /api/health
-                </a>
-              </p>
-            </div>
-          </section>
-        )}
-
-        {/* ── Recent designs ── */}
-        <section id="cv-recents" className="pt-12 scroll-mt-20">
-          <div className="flex items-center justify-between flex-wrap gap-3">
-            <h2 className="text-xl font-bold">
-              {activeFolder
-                ? (folders ?? []).find((f) => f.id === activeFolder)?.name ?? 'Folder'
-                : 'Recent designs'}
-            </h2>
-            {/* v0.4: canva-style sort control */}
-            <div className="flex items-center gap-1 rounded-full border border-white/10 p-0.5" role="group" aria-label="Sort designs">
-              {(['recent', 'name'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  onClick={() => setSort(mode)}
-                  className={cn(
-                    'h-7 px-3 rounded-full text-[11.5px] font-semibold transition-colors',
-                    sort === mode ? 'bg-[#7630D7] text-white' : 'text-white/55 hover:text-white'
-                  )}
-                  aria-pressed={sort === mode}
-                >
-                  {mode === 'recent' ? 'Recent' : 'Name'}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* v0.14 (D6): folder chips — All designs + the caller's folders. */}
-          <div className="mt-3 flex items-center gap-2 flex-wrap" role="group" aria-label="Design folders">
-            <button
-              onClick={() => setActiveFolder(null)}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium border transition-colors',
-                activeFolder === null
-                  ? 'bg-[#7630D7] text-white border-transparent'
-                  : 'bg-transparent border-white/12 text-white/60 hover:border-white/30 hover:text-white'
-              )}
-              aria-pressed={activeFolder === null}
-            >
-              <LayoutGrid size={14} /> All designs
-            </button>
-            {(folders ?? []).map((f) => (
-              <span
-                key={f.id}
-                className={cn(
-                  'inline-flex items-center rounded-full border transition-colors',
-                  activeFolder === f.id
-                    ? 'bg-[#7630D7] text-white border-transparent'
-                    : 'bg-transparent border-white/12 text-white/60 hover:border-white/30',
-                )}
-              >
-                <button
-                  onClick={() => setActiveFolder(f.id)}
-                  className="inline-flex items-center gap-1.5 rounded-l-full pl-3.5 py-1.5 pr-1.5 text-sm font-medium hover:text-white transition-colors"
-                  aria-pressed={activeFolder === f.id}
-                  aria-label={`Open folder ${f.name}`}
-                >
-                  <Folder size={14} /> {f.name}
-                  <span className="text-xs text-white/40">{f.designCount}</span>
-                </button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="h-6 w-6 rounded-r-full text-white/50 hover:bg-white/10 hover:text-white"
-                      aria-label={`Options for folder ${f.name}`}
-                    >
-                      <MoreHorizontal size={13} />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-40 bg-[#16181D] border-white/10 text-white">
-                    <DropdownMenuItem onClick={() => openRenameFolder(f.id, f.name)}>
-                      <Pencil size={14} className="mr-2" /> Rename
-                    </DropdownMenuItem>
-                    <DropdownMenuItem className="text-red-600 focus:text-red-600" onClick={() => void doDeleteFolder(f.id, f.name)}>
-                      <Trash2 size={14} className="mr-2" /> Delete folder
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </span>
-            ))}
-            <button
-              onClick={openCreateFolder}
-              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium border border-dashed border-white/20 text-white/50 hover:border-white/40 hover:text-white transition-colors"
-              aria-label="New folder"
-            >
-              <FolderPlus size={14} /> New folder
-            </button>
-          </div>
-          {loading ? (
-            <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <div key={i}>
-                  <div className="cv-skeleton w-full aspect-[4/3]" />
-                  <div className="cv-skeleton h-3.5 w-2/3 mt-2.5" />
-                  <div className="cv-skeleton h-2.5 w-1/3 mt-1.5" />
+                        <Icon size={14} /> {c.label}
+                      </button>
+                    )
+                  })}
                 </div>
-              ))}
-            </div>
-          ) : filteredDesigns.length === 0 ? (
-            <div className="mt-6 rounded-2xl border-2 border-dashed border-white/12 p-10 text-center">
-              <div className="mx-auto h-14 w-14 rounded-2xl bg-brand-gradient-soft flex items-center justify-center text-[#A78BFA]">
-                {activeFolder ? <Folder size={24} /> : <Plus size={24} />}
               </div>
-              <p className="mt-4 font-semibold">{activeFolder ? 'This folder is empty' : 'No designs yet'}</p>
-              <p className="mt-1 text-sm text-white/45">
-                {activeFolder
-                  ? 'Open a design’s ⋯ menu and “Move to folder”, or create something new — it lands here.'
-                  : 'Pick a preset or template above to get started.'}
-              </p>
-            </div>
-          ) : (
-            <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
-              {filteredDesigns.map((d) => (
-                <div key={d.id} className="group">
+              <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                {filteredTemplates.map((t) => (
                   <button
-                    onClick={() => openDesign(d.id)}
-                    className="relative block w-full rounded-xl overflow-hidden border border-white/10 shadow-lg shadow-black/30 group-hover:shadow-xl group-hover:-translate-y-0.5 transition-all bg-[#0F1015]"
-                    style={{ aspectRatio: `${d.width} / ${d.height}` }}
-                    aria-label={`Open ${d.name}`}
+                    key={t.slug}
+                    onClick={() => startFromTemplate(t)}
+                    disabled={creating}
+                    className="group text-left w-full"
+                    aria-label={`Open template ${t.name}`}
                   >
-                    {d.thumbnail ? (
-                      <img src={d.thumbnail} alt={d.name} className="w-full h-full object-cover" />
-                    ) : (
-                      <span className="absolute inset-0 flex items-center justify-center text-white/30 text-xs font-medium">
-                        {d.width} × {d.height}
-                      </span>
-                    )}
+                    {/* v0.31.4 (issue #124): only the Konva preview is
+                        deferred — the aspect box and the text rows below
+                        are the card's permanent layout, so mounting
+                        previews can never move the grid (and the Projects
+                        scroll target) */}
+                    <LazyCard aspectRatio={`${t.width} / ${t.height}`}>
+                      <div
+                        className="relative rounded-xl overflow-hidden border border-white/10 shadow-lg shadow-black/30 group-hover:shadow-xl group-hover:-translate-y-0.5 transition-all bg-[#0F1015]"
+                        style={{ aspectRatio: `${t.width} / ${t.height}` }}
+                      >
+                        <DesignPreview page={t.pages[0]} width={t.width} height={t.height} />
+                        <div className="absolute inset-0 bg-[#7630D7]/0 group-hover:bg-[#7630D7]/15 transition-colors" />
+                        <span className="absolute top-2 right-2 h-6 w-6 rounded-full bg-[#7630D7] text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                          <Plus size={14} />
+                        </span>
+                        {/* v0.17 (Wave 2): smart templates offer CSV bulk fill */}
+                        {t.fields?.length ? (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            onClick={(e) => { e.stopPropagation(); setCsvTarget(t); setCsvText('') }}
+                            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); setCsvTarget(t); setCsvText('') } }}
+                            className="absolute top-2 left-2 h-7 px-2 rounded-full bg-[#02C0CC] text-[#083344] text-[10px] font-bold flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                            title="Bulk-fill with CSV"
+                          >
+                            <FileSpreadsheet size={12} /> CSV
+                          </span>
+                        ) : null}
+                      </div>
+                    </LazyCard>
+                    <div className="mt-2 text-sm font-medium truncate text-white/85 group-hover:text-[#A78BFA] transition-colors">{t.name}</div>
+                    <div className="text-xs text-white/40">{t.width} × {t.height}</div>
                   </button>
-                  <div className="mt-2 flex items-start justify-between gap-1">
-                    <div className="min-w-0">
-                      <div className="text-sm font-medium truncate text-white/85">{d.name}</div>
-                      <div className="text-xs text-white/40">{timeAgo(d.updatedAt)}</div>
-                    </div>
+                ))}
+              </div>
+            </section>
+
+            {/* ── Brand kit ── */}
+            <section id="cv-brand" className="pt-12 scroll-mt-20">
+              <h2 className="text-xl font-bold">Brand kit</h2>
+              <div className="mt-4 rounded-2xl border border-white/10 bg-[#16171D] p-5 flex flex-col sm:flex-row items-center gap-6">
+                <div className="flex gap-2">
+                  {(['#7630D7', '#02C0CC', '#FF5C8A', '#1F142E', '#FFD166'] as const).map((c) => (
+                    <span key={c} className="h-10 w-10 rounded-xl border border-white/15" style={{ background: c }} aria-label={`Brand color ${c}`} />
+                  ))}
+                </div>
+                <div className="flex-1 text-center sm:text-left">
+                  <div className="text-sm font-semibold">Set your brand colors &amp; fonts in the editor</div>
+                  <div className="text-xs text-white/40 mt-0.5">Open any design → Brand tab. Saved locally, applied anywhere.</div>
+                </div>
+                <Button
+                  variant="outline"
+                  className="rounded-xl border-white/15 bg-transparent text-white hover:bg-white/10 hover:text-white"
+                  onClick={() => {
+                    const first = filteredDesigns[0] ?? null
+                    if (first) void openDesign(first.id)
+                    else toast({ title: 'Open a design first, then click the Brand tab' })
+                  }}
+                >
+                  Open editor
+                </Button>
+              </div>
+            </section>
+
+            {/* ── AI agents (MCP) ── */}
+            <McpCard />
+          </Fragment>
+        ) : (
+          <Fragment key={section}>
+            {/* ── v0.8: database setup banner (host switch / missing migration) ── */}
+            {dbIssue && (
+              <section className="mt-6 rounded-xl border border-amber-400/30 bg-amber-400/10 p-4 flex items-start gap-3">
+                <AlertTriangle className="size-5 text-amber-300 shrink-0 mt-0.5" />
+                <div className="text-sm">
+                  <p className="font-semibold text-amber-200">Database needs attention</p>
+                  <p className="text-white/70 mt-1">
+                    Designs and templates can’t be saved until the database is set up on this host.
+                    Run <code className="rounded bg-black/40 px-1.5 py-0.5 text-amber-200">npm run db:setup</code> in the project
+                    (migrations + template seed), then reload. Full diagnosis:{' '}
+                    <a href="/api/health" target="_blank" rel="noreferrer" className="underline text-amber-200 hover:text-amber-100">
+                      /api/health
+                    </a>
+                  </p>
+                </div>
+              </section>
+            )}
+
+            {/* ── Recent designs ── */}
+            <section id="cv-recents" className={cn(projectsFirst ? 'pt-6' : 'pt-12', 'scroll-mt-20')}>
+              <div className="flex items-center justify-between flex-wrap gap-3">
+                <h2 className="text-xl font-bold">
+                  {activeFolder
+                    ? (folders ?? []).find((f) => f.id === activeFolder)?.name ?? 'Folder'
+                    : 'Recent designs'}
+                </h2>
+                {/* v0.4: canva-style sort control */}
+                <div className="flex items-center gap-1 rounded-full border border-white/10 p-0.5" role="group" aria-label="Sort designs">
+                  {(['recent', 'name'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      onClick={() => setSort(mode)}
+                      className={cn(
+                        'h-7 px-3 rounded-full text-[11.5px] font-semibold transition-colors',
+                        sort === mode ? 'bg-[#7630D7] text-white' : 'text-white/55 hover:text-white'
+                      )}
+                      aria-pressed={sort === mode}
+                    >
+                      {mode === 'recent' ? 'Recent' : 'Name'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* v0.14 (D6): folder chips — All designs + the caller's folders. */}
+              <div className="mt-3 flex items-center gap-2 flex-wrap" role="group" aria-label="Design folders">
+                <button
+                  onClick={() => setActiveFolder(null)}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-sm font-medium border transition-colors',
+                    activeFolder === null
+                      ? 'bg-[#7630D7] text-white border-transparent'
+                      : 'bg-transparent border-white/12 text-white/60 hover:border-white/30 hover:text-white'
+                  )}
+                  aria-pressed={activeFolder === null}
+                >
+                  <LayoutGrid size={14} /> All designs
+                </button>
+                {(folders ?? []).map((f) => (
+                  <span
+                    key={f.id}
+                    className={cn(
+                      'inline-flex items-center rounded-full border transition-colors',
+                      activeFolder === f.id
+                        ? 'bg-[#7630D7] text-white border-transparent'
+                        : 'bg-transparent border-white/12 text-white/60 hover:border-white/30',
+                    )}
+                  >
+                    <button
+                      onClick={() => setActiveFolder(f.id)}
+                      className="inline-flex items-center gap-1.5 rounded-l-full pl-3.5 py-1.5 pr-1.5 text-sm font-medium hover:text-white transition-colors"
+                      aria-pressed={activeFolder === f.id}
+                      aria-label={`Open folder ${f.name}`}
+                    >
+                      <Folder size={14} /> {f.name}
+                      <span className="text-xs text-white/40">{f.designCount}</span>
+                    </button>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
-                        <Button variant="ghost" size="icon" className="h-7 w-7 rounded-lg shrink-0 text-white/60 hover:bg-white/10 hover:text-white" aria-label={`Options for ${d.name}`}>
-                          <MoreHorizontal size={15} />
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-6 w-6 rounded-r-full text-white/50 hover:bg-white/10 hover:text-white"
+                          aria-label={`Options for folder ${f.name}`}
+                        >
+                          <MoreHorizontal size={13} />
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-44 bg-[#16181D] border-white/10 text-white">
-                        <DropdownMenuItem onClick={() => openDesign(d.id)}>
-                          <Pencil size={14} className="mr-2" /> Open
-                        </DropdownMenuItem>
-                        {user && d.ownerId === null && d.claimable && (
-                          <DropdownMenuItem
-                            onClick={async () => {
-                              const r = await adoptDesign(d.id)
-                              if (r.ok) {
-                                await refresh()
-                                toast({ title: `“${d.name}” moved into your account` })
-                              } else {
-                                toast({ title: r.error ?? 'Could not save this design', variant: 'destructive' })
-                              }
-                            }}
-                          >
-                            <FolderInput size={14} className="mr-2" /> Save to my account
-                          </DropdownMenuItem>
-                        )}
-                        <DropdownMenuItem onClick={() => { setRenameTarget({ id: d.id, name: d.name }); setRenameValue(d.name) }}>
+                      <DropdownMenuContent align="start" className="w-40 bg-[#16181D] border-white/10 text-white">
+                        <DropdownMenuItem onClick={() => openRenameFolder(f.id, f.name)}>
                           <Pencil size={14} className="mr-2" /> Rename
                         </DropdownMenuItem>
-                        <DropdownMenuItem onClick={() => void doDuplicate(d)}>
-                          <Copy size={14} className="mr-2" /> Duplicate
-                        </DropdownMenuItem>
-                        <DropdownMenuSub>
-                          <DropdownMenuSubTrigger className="gap-2">
-                            <Folder size={14} /> Move to folder
-                          </DropdownMenuSubTrigger>
-                          <DropdownMenuSubContent className="w-44 bg-[#16181D] border-white/10 text-white">
-                            {(folders ?? []).length === 0 ? (
-                              <DropdownMenuItem disabled>
-                                Create a folder first — “New folder” above
-                              </DropdownMenuItem>
-                            ) : (
-                              (folders ?? []).map((f) => (
-                                <DropdownMenuItem
-                                  key={f.id}
-                                  onClick={() => void doMoveDesign(d.id, f.id, d.name)}
-                                  className="gap-2"
-                                >
-                                  {d.folderId === f.id ? (
-                                    <Check size={14} className="text-[#A78BFA]" />
-                                  ) : (
-                                    <span className="w-[14px]" />
-                                  )}
-                                  <span className="truncate">{f.name}</span>
-                                </DropdownMenuItem>
-                              ))
-                            )}
-                            {d.folderId && (
-                              <>
-                                <DropdownMenuSeparator className="bg-white/10" />
-                                <DropdownMenuItem onClick={() => void doMoveDesign(d.id, null, d.name)}>
-                                  <FolderMinus size={14} className="mr-2" /> Remove from folder
-                                </DropdownMenuItem>
-                              </>
-                            )}
-                          </DropdownMenuSubContent>
-                        </DropdownMenuSub>
-                        <DropdownMenuItem className="text-red-600 focus:text-red-600" onClick={() => setDeleteTarget(d.id)}>
-                          <Trash2 size={14} className="mr-2" /> Delete
+                        <DropdownMenuItem className="text-red-600 focus:text-red-600" onClick={() => void doDeleteFolder(f.id, f.name)}>
+                          <Trash2 size={14} className="mr-2" /> Delete folder
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>
-                  </div>
+                  </span>
+                ))}
+                <button
+                  onClick={openCreateFolder}
+                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium border border-dashed border-white/20 text-white/50 hover:border-white/40 hover:text-white transition-colors"
+                  aria-label="New folder"
+                >
+                  <FolderPlus size={14} /> New folder
+                </button>
+              </div>
+              {loading ? (
+                <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+                  {Array.from({ length: 5 }).map((_, i) => (
+                    <div key={i}>
+                      <div className="cv-skeleton w-full aspect-[4/3]" />
+                      <div className="cv-skeleton h-3.5 w-2/3 mt-2.5" />
+                      <div className="cv-skeleton h-2.5 w-1/3 mt-1.5" />
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          )}
-          {hasMore && !loading && (
-            <div className="mt-6 flex justify-center">
-              <Button
-                variant="outline"
-                className="rounded-full px-6 gap-2 border-white/15 text-white/80 hover:bg-white/10 hover:text-white"
-                onClick={() => void loadMore()}
-              >
-                Load more designs
-              </Button>
-            </div>
-          )}
-        </section>
+              ) : filteredDesigns.length === 0 ? (
+                <div className="mt-6 rounded-2xl border-2 border-dashed border-white/12 p-10 text-center">
+                  <div className="mx-auto h-14 w-14 rounded-2xl bg-brand-gradient-soft flex items-center justify-center text-[#A78BFA]">
+                    {activeFolder ? <Folder size={24} /> : <Plus size={24} />}
+                  </div>
+                  <p className="mt-4 font-semibold">{activeFolder ? 'This folder is empty' : 'No designs yet'}</p>
+                  <p className="mt-1 text-sm text-white/45">
+                    {activeFolder
+                      ? 'Open a design’s ⋯ menu and “Move to folder”, or create something new — it lands here.'
+                      : 'Pick a preset or template above to get started.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+                  {filteredDesigns.map((d) => (
+                    <div key={d.id} className="group">
+                      <button
+                        onClick={() => openDesign(d.id)}
+                        className="relative block w-full rounded-xl overflow-hidden border border-white/10 shadow-lg shadow-black/30 group-hover:shadow-xl group-hover:-translate-y-0.5 transition-all bg-[#0F1015]"
+                        style={{ aspectRatio: `${d.width} / ${d.height}` }}
+                        aria-label={`Open ${d.name}`}
+                      >
+                        {d.thumbnail ? (
+                          <img src={d.thumbnail} alt={d.name} className="w-full h-full object-cover" />
+                        ) : (
+                          <span className="absolute inset-0 flex items-center justify-center text-white/30 text-xs font-medium">
+                            {d.width} × {d.height}
+                          </span>
+                        )}
+                      </button>
+                      <div className="mt-2 flex items-start justify-between gap-1">
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium truncate text-white/85">{d.name}</div>
+                          <div className="text-xs text-white/40">{timeAgo(d.updatedAt)}</div>
+                        </div>
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button variant="ghost" size="icon" className="h-7 w-7 rounded-lg shrink-0 text-white/60 hover:bg-white/10 hover:text-white" aria-label={`Options for ${d.name}`}>
+                              <MoreHorizontal size={15} />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-44 bg-[#16181D] border-white/10 text-white">
+                            <DropdownMenuItem onClick={() => openDesign(d.id)}>
+                              <Pencil size={14} className="mr-2" /> Open
+                            </DropdownMenuItem>
+                            {user && d.ownerId === null && d.claimable && (
+                              <DropdownMenuItem
+                                onClick={async () => {
+                                  const r = await adoptDesign(d.id)
+                                  if (r.ok) {
+                                    await refresh()
+                                    toast({ title: `“${d.name}” moved into your account` })
+                                  } else {
+                                    toast({ title: r.error ?? 'Could not save this design', variant: 'destructive' })
+                                  }
+                                }}
+                              >
+                                <FolderInput size={14} className="mr-2" /> Save to my account
+                              </DropdownMenuItem>
+                            )}
+                            <DropdownMenuItem onClick={() => { setRenameTarget({ id: d.id, name: d.name }); setRenameValue(d.name) }}>
+                              <Pencil size={14} className="mr-2" /> Rename
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onClick={() => void doDuplicate(d)}>
+                              <Copy size={14} className="mr-2" /> Duplicate
+                            </DropdownMenuItem>
+                            <DropdownMenuSub>
+                              <DropdownMenuSubTrigger className="gap-2">
+                                <Folder size={14} /> Move to folder
+                              </DropdownMenuSubTrigger>
+                              <DropdownMenuSubContent className="w-44 bg-[#16181D] border-white/10 text-white">
+                                {(folders ?? []).length === 0 ? (
+                                  <DropdownMenuItem disabled>
+                                    Create a folder first — “New folder” above
+                                  </DropdownMenuItem>
+                                ) : (
+                                  (folders ?? []).map((f) => (
+                                    <DropdownMenuItem
+                                      key={f.id}
+                                      onClick={() => void doMoveDesign(d.id, f.id, d.name)}
+                                      className="gap-2"
+                                    >
+                                      {d.folderId === f.id ? (
+                                        <Check size={14} className="text-[#A78BFA]" />
+                                      ) : (
+                                        <span className="w-[14px]" />
+                                      )}
+                                      <span className="truncate">{f.name}</span>
+                                    </DropdownMenuItem>
+                                  ))
+                                )}
+                                {d.folderId && (
+                                  <>
+                                    <DropdownMenuSeparator className="bg-white/10" />
+                                    <DropdownMenuItem onClick={() => void doMoveDesign(d.id, null, d.name)}>
+                                      <FolderMinus size={14} className="mr-2" /> Remove from folder
+                                    </DropdownMenuItem>
+                                  </>
+                                )}
+                              </DropdownMenuSubContent>
+                            </DropdownMenuSub>
+                            <DropdownMenuItem className="text-red-600 focus:text-red-600" onClick={() => setDeleteTarget(d.id)}>
+                              <Trash2 size={14} className="mr-2" /> Delete
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {hasMore && !loading && (
+                <div className="mt-6 flex justify-center">
+                  <Button
+                    variant="outline"
+                    className="rounded-full px-6 gap-2 border-white/15 text-white/80 hover:bg-white/10 hover:text-white"
+                    onClick={() => void loadMore()}
+                  >
+                    Load more designs
+                  </Button>
+                </div>
+              )}
+            </section>
+          </Fragment>
+        ))}
+
         {/* ── Trash (v0.4 — soft-deleted designs) ── */}
         <section id="cv-trash" className="pt-12 scroll-mt-20">
           <button

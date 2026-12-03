@@ -84,6 +84,9 @@
     "@node-minify/core": {
       "glob": "^14.0.5"
     },
+    "@node-minify/terser": {
+      "terser": "^5.51.3"
+    },
     "@opennextjs/cloudflare": {
       "glob": "^14.0.5"
     },

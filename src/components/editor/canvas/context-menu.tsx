@@ -57,10 +57,18 @@ export function CanvasContextMenu({ state, onClose }: { state: ContextMenuState;
     window.addEventListener('mousedown', (e) => {
       if (ref.current && !ref.current.contains(e.target as Node)) close()
     }, { once: true, capture: true })
+    // v0.35 (M1): touch parity — taps on the Konva canvas never
+    // synthesize a mousedown (touchstart is preventDefaulted), so the
+    // menu must listen for touchstart itself or it can't be dismissed
+    // by tapping outside on a phone
+    window.addEventListener('touchstart', (e) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) close()
+    }, { once: true, capture: true })
     window.addEventListener('wheel', close, { once: true, capture: true })
     window.addEventListener('keydown', onKey, { once: true })
     return () => {
       window.removeEventListener('mousedown', close, { capture: true })
+      window.removeEventListener('touchstart', close, { capture: true })
       window.removeEventListener('wheel', close, { capture: true })
       window.removeEventListener('keydown', onKey)
     }

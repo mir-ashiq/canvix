@@ -51,8 +51,10 @@ const EFFECT_PREVIEW: Record<string, React.CSSProperties> = {
   echo: { textShadow: '4px 4px 0 rgba(255,255,255,0.35)' },
 }
 
-/** canva-style contextual toolbar. Desktop: rendered inside the topbar row. Mobile: bottom bar. */
-export function ContextToolbar({ variant = 'topbar' }: { variant?: 'topbar' | 'mobile' }) {
+/** canva-style contextual toolbar. Desktop: rendered inside the topbar row.
+ *  Mobile (v0.1): bottom bar. v0.35 (M2): `sheet` — the full control set as
+ *  a wrap-layout bottom sheet (see MobilePropsSheet for the chrome). */
+export function ContextToolbar({ variant = 'topbar' }: { variant?: 'topbar' | 'mobile' | 'sheet' }) {
   const state = useEditorStore()
   const sel = selectedElements(state)
   if (sel.length === 0) return null
@@ -83,15 +85,21 @@ export function ContextToolbar({ variant = 'topbar' }: { variant?: 'topbar' | 'm
   const canUngroup = sel.some((e) => isGroup(e))
 
   const isTopbar = variant === 'topbar'
+  const isSheet = variant === 'sheet'
 
   return (
     <div
       className={cn(
-        'flex items-center gap-0.5 min-w-0 overflow-x-auto cv-scroll-dark',
-        isTopbar ? 'h-14 items-center px-1' : 'h-14 items-center px-2 bg-[#16181D] border-t border-white/[0.09]'
+        // v0.35 (M2): sheet layout — wrap rows of 40px targets instead of
+        // a one-row 40-icon horizontal scroll; the sheet scrolls, not this
+        isSheet
+          ? 'cv-sheet-tools flex min-w-0 flex-wrap items-center gap-1 content-start px-1.5 py-1.5'
+          : 'flex items-center gap-0.5 min-w-0 overflow-x-auto cv-scroll-dark',
+        isSheet ? '' : isTopbar ? 'h-14 items-center px-1' : 'h-14 items-center px-2 bg-[#16181D] border-t border-white/[0.09]'
       )}
       aria-label="Selected element common controls"
-      style={{ scrollbarWidth: 'none' }}
+      data-testid="ctx-toolbar"
+      style={isSheet ? undefined : { scrollbarWidth: 'none' }}
     >
       {/* ── multi-select ─────────────────────────────────────── */}
       {isMulti ? (

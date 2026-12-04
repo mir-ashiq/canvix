@@ -23,6 +23,7 @@ import type {
 } from '@/lib/types'
 import { isLine, withAlpha, type GradientFill } from '@/lib/types'
 import { elementGradientProps } from '@/lib/editor-utils'
+import { hitStrokeFloor } from '@/lib/touch-gestures'
 import { useEditorStore } from '@/store/editor-store'
 import { useLoadedImage } from './use-loaded-image'
 import { isImageFilterId, clampFilterIntensity, applyPresetToImageData } from '@/lib/image-filters'
@@ -40,6 +41,9 @@ export interface ElementNodeProps {
   element: AnyElement
   /** editor mode: interactions enabled */
   interactive?: boolean
+  /** v0.35 (M1): coarse primary pointer — widens line-like elements'
+   *  hit areas for fingers (lib/touch-gestures.hitStrokeFloor) */
+  coarse?: boolean
   /** text element currently being edited via overlay (hide the Konva text) */
   hiding?: boolean
   /** register node ref for the Transformer (editor) */
@@ -522,7 +526,7 @@ function formatDuration(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerNode, onDragMoveNode, onDragEndNode, onDoubleClick, nested }: ElementNodeProps) {
+function ElementNodeImpl({ element: el, interactive, coarse, hiding, hideCell, registerNode, onDragMoveNode, onDragEndNode, onDoubleClick, nested }: ElementNodeProps) {
   // v0.7 rendering performance: this component no longer subscribes to the
   // editor store. Store actions are read at event time via getState(), and
   // the component is memoized (see bottom of file) — it re-renders only when
@@ -903,7 +907,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
           />
         )
       }
-      return <Line {...shared} hitStrokeWidth={Math.max(12, l.strokeWidth)} />
+      return <Line {...shared} hitStrokeWidth={Math.max(hitStrokeFloor(!!coarse), l.strokeWidth)} />
     }
 
     case 'stroke': {
@@ -917,7 +921,7 @@ function ElementNodeImpl({ element: el, interactive, hiding, hideCell, registerN
           lineCap="round"
           lineJoin="round"
           tension={0.25}
-          hitStrokeWidth={Math.max(14, s.strokeWidth)}
+          hitStrokeWidth={Math.max(hitStrokeFloor(!!coarse), s.strokeWidth)}
         />
       )
     }

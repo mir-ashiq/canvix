@@ -9,6 +9,7 @@ import { readPastedElements, capturePastedImage, fileFromClipboard } from '@/lib
 import { TopBar } from './TopBar'
 import { LeftRail } from './LeftRail'
 import { ContextToolbar } from './PropertiesBar'
+import { MobilePropsSheet } from './MobilePropsSheet'
 import { PageBar } from './PageBar'
 import { ZoomControls } from './ZoomControls'
 import { PreviewOverlay } from './PreviewOverlay'
@@ -607,11 +608,14 @@ export default function Editor() {
         )}
       </div>
 
-      {/* mobile contextual action bar (canva mobile: bottom bar on selection) */}
+      {/* v0.35 (M2): bottom-sheet properties — the contextual toolbar's
+          full control set as a wrap-layout sheet (grab handle, element
+          title, close), replacing the old one-row horizontal scroll bar.
+          Selecting an element on phones shows everything at thumb size. */}
       {isMobile && selectedIds.length > 0 && (
-        <div className="fixed inset-x-0 bottom-14 z-40">
-          <ContextToolbar variant="mobile" />
-        </div>
+        <MobilePropsSheet>
+          <ContextToolbar variant="sheet" />
+        </MobilePropsSheet>
       )}
 
       {/* mobile rail */}

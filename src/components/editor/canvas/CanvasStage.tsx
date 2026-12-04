@@ -15,6 +15,15 @@ import { CanvasContextMenu, type ContextMenuState } from './context-menu'
 import { CollabOverlay } from './CollabOverlay'
 import { CommentPins } from './CommentPins'
 import { getActiveCollabSession } from '@/hooks/use-collab'
+import { useIsTouch } from '@/hooks/use-touch'
+import {
+  anchoredPan,
+  dblTapZoomTarget,
+  hitStrokeFloor,
+  longPressCancelled,
+  LONG_PRESS_MS,
+  selectionChrome,
+} from '@/lib/touch-gestures'
 import { tableGeometry } from '@/lib/v06-geometry'
 import {
   applyStyleToRange,
@@ -124,6 +133,19 @@ export default function CanvasStage() {
   const prevPanRef = useRef(pan)
   const panGestureRef = useRef<{ active: boolean; startX: number; startY: number; baseX: number; baseY: number } | null>(null)
   const pinchRef = useRef<{ dist: number; zoom: number; mid: { x: number; y: number }; pan: { x: number; y: number } } | null>(null)
+
+  // v0.35 (M1): coarse primary pointer → touch-first selection chrome
+  // and widened hit areas (see lib/touch-gestures.ts for the decisions)
+  const coarse = useIsTouch()
+  /** long-press → context menu: armed on 1-finger touchstart, cancelled
+   *  by slop movement, finger lift, or a second finger (pinch) */
+  const longPressRef = useRef<{ timer: number; startX: number; startY: number } | null>(null)
+  /** true from the moment a long-press opened the menu until the finger
+   *  lifts — blocks pan/pinch so the canvas doesn't move behind the menu */
+  const gestureLockRef = useRef(false)
+  /** timestamp of the last touch-opened context menu. Android synthesizes
+   *  a contextmenu event after long-press; the guard stops a double menu */
+  const touchMenuGuardRef = useRef(0)
 
   const page = currentPageData({ pages, currentPage })
   // v0.18 (Wave 3): grid overlay prefs + per-page size override
@@ -565,9 +587,58 @@ export default function CanvasStage() {
     }
   }
 
+  // ── v0.35 (M1): long-press → context menu (touch analogue of
+  // right-click — see handleContextMenu for the desktop path) ────
+  /** top-level element under a node: walk up to the OUTERMOST node named
+   *  'cv-element' (every element's outermost node carries the element id
+   *  and that name). Overwriting as we climb makes nested group children
+   *  resolve to their top-level group, and plain elements (direct
+   *  children of the pan/zoom Group) resolve to themselves. Transformer
+   *  anchors resolve to null — pressing a handle is not pressing the
+   *  element, matching desktop right-click on a handle. */
+  const resolveTopElement = (node: Konva.Node | null): string | null => {
+    let n: Konva.Node | null = node
+    let found: string | null = null
+    while (n && n !== stageRef.current) {
+      if (n.name() === 'cv-element' && n.id()) found = n.id()
+      n = n.parent
+    }
+    return found
+  }
+
+  const cancelLongPress = () => {
+    const lp = longPressRef.current
+    if (lp) {
+      clearTimeout(lp.timer)
+      longPressRef.current = null
+    }
+  }
+
+  const armLongPress = (clientX: number, clientY: number, elementId: string | null) => {
+    cancelLongPress()
+    longPressRef.current = {
+      timer: window.setTimeout(() => {
+        longPressRef.current = null
+        gestureLockRef.current = true
+        touchMenuGuardRef.current = Date.now()
+        // a press that began on empty canvas started a pan — cancel it so
+        // the canvas doesn't drift behind the open menu
+        endPan()
+        const state = useEditorStore.getState()
+        if (elementId && !state.selectedIds.includes(elementId)) state.setSelection([elementId])
+        setCtxMenu({ x: clientX, y: clientY, kind: elementId ? 'element' : 'page' })
+      }, LONG_PRESS_MS),
+      startX: clientX,
+      startY: clientY,
+    }
+  }
+
   const handleStageTouchStart = (e: KonvaEventObject<TouchEvent>) => {
     if (editingMode !== 'editing' || tool === 'draw') return
+    // a long-press menu is open — no new gestures until the finger lifts
+    if (gestureLockRef.current) return
     if (e.evt.touches.length === 2) {
+      cancelLongPress() // second finger lands → the pinch takes over
       const [a, b] = [e.evt.touches[0], e.evt.touches[1]]
       const container = containerRef.current?.getBoundingClientRect()
       if (!container) return
@@ -581,10 +652,42 @@ export default function CanvasStage() {
       return
     }
     const target = e.target
-    if (target === e.target.getStage() || target.name() === 'page-bg') {
+    const t = e.evt.touches[0]
+    const onEmpty = target === e.target.getStage() || target.name() === 'page-bg'
+    if (onEmpty) {
       clearSelection()
-      if (e.evt.touches[0]) beginPan(e.evt.touches[0].clientX, e.evt.touches[0].clientY)
+      if (t) beginPan(t.clientX, t.clientY)
     }
+    // v0.35 (M1): every 1-finger press arms the long-press menu (empty
+    // press → page menu; element press → element menu, right-click
+    // parity). Slop movement, lift or a second finger cancels it.
+    if (t && !commentsOpen) armLongPress(t.clientX, t.clientY, onEmpty ? null : resolveTopElement(target))
+  }
+
+  // ── v0.35 (M1): double-tap zoom on empty canvas (canva-mobile
+  // toggle: below 100% → zoom to 100% at the tap point, else → fit) ──
+  const handleStageDblTap = (e: KonvaEventObject<TouchEvent>) => {
+    if (editingMode !== 'editing' || tool !== 'select' || commentsOpen) return
+    const onEmpty = e.target === e.target.getStage() || e.target.name() === 'page-bg'
+    if (!onEmpty) return // double-tap on an element is text editing (element-node)
+    const container = containerRef.current?.getBoundingClientRect()
+    if (!container) return
+    const t = e.evt.changedTouches[0] ?? e.evt.touches[0]
+    const sx = (t?.clientX ?? container.left + container.width / 2) - container.left
+    const sy = (t?.clientY ?? container.top + container.height / 2) - container.top
+    const choice = dblTapZoomTarget(zoom)
+    if (choice === 'fit') {
+      fitToScreen()
+      return
+    }
+    const pagePt = { x: (sx - pan.x) / zoom, y: (sy - pan.y) / zoom }
+    const nextPan = anchoredPan(pagePt, choice, { x: sx, y: sy })
+    userZoomedRef.current = true
+    prevZoomRef.current = choice
+    prevPanRef.current = nextPan
+    setZoom(choice)
+    setPan(nextPan)
+    canvasBridge.pan = nextPan
   }
 
   // window-level gesture listeners (pan + pinch + marquee)
@@ -619,6 +722,14 @@ export default function CanvasStage() {
       endPan()
     }
     const onTouchMove = (e: TouchEvent) => {
+      // v0.35 (M1): a long-press menu is open — no gestures behind it
+      if (gestureLockRef.current) return
+      // v0.35 (M1): slop movement cancels an armed long-press
+      const lp = longPressRef.current
+      if (lp && e.touches.length === 1) {
+        const t = e.touches[0]
+        if (longPressCancelled({ x: lp.startX, y: lp.startY }, { x: t.clientX, y: t.clientY })) cancelLongPress()
+      }
       const pinch = pinchRef.current
       if (pinch && e.touches.length === 2) {
         const [a, b] = [e.touches[0], e.touches[1]]
@@ -642,6 +753,10 @@ export default function CanvasStage() {
       }
     }
     const onTouchEnd = (e: TouchEvent) => {
+      // v0.35 (M1): lift cancels an armed long-press and releases the
+      // menu gesture lock (pan/pinch resume on the next touch)
+      cancelLongPress()
+      if (gestureLockRef.current && e.touches.length === 0) gestureLockRef.current = false
       if (pinchRef.current && e.touches.length < 2) pinchRef.current = null
       if (e.touches.length === 0) endPan()
     }
@@ -663,6 +778,9 @@ export default function CanvasStage() {
   const handleContextMenu = (e: KonvaEventObject<PointerEvent>) => {
     e.evt.preventDefault()
     if (editingMode !== 'editing') return
+    // v0.35 (M1): Android synthesizes contextmenu after a long-press —
+    // if our touch timer already opened the menu, this is a duplicate
+    if (Date.now() - touchMenuGuardRef.current < 700) return
     const target = e.target
     const isElement = target.name() === 'cv-element'
     if (isElement) {
@@ -823,6 +941,9 @@ export default function CanvasStage() {
       }
     : null
 
+  /** v0.35 (M1): pointer-appropriate selection chrome (screen px) */
+  const chrome = selectionChrome(coarse)
+
   /** canva-style circle anchors on the transformer */
   const anchorStyleFunc = useCallback((anchor: Konva.Shape) => {
     const a = anchor as Konva.Rect
@@ -843,6 +964,7 @@ export default function CanvasStage() {
           height={containerSize.h}
           onMouseDown={handleStageMouseDown}
           onTouchStart={handleStageTouchStart}
+          onDblTap={handleStageDblTap}
           onContextMenu={handleContextMenu}
           onWheel={handleWheel}
         >
@@ -863,6 +985,7 @@ export default function CanvasStage() {
                   key={el.id}
                   element={el}
                   interactive={interactive}
+                  coarse={coarse}
                   registerNode={registerNode}
                   onDragMoveNode={handleDragMoveNode}
                   onDragEndNode={handleDragEndNode}
@@ -884,20 +1007,28 @@ export default function CanvasStage() {
                 rotateEnabled
                 flipEnabled={false}
                 boundBoxFunc={(oldBox, newBox) => (newBox.width < 8 || newBox.height < 8 ? oldBox : newBox)}
-                // canva-measured selection chrome: #7630D7 2px border + white circle handles
+                // canva-measured selection chrome: #7630D7 2px border + white circle handles.
+                // v0.35 (M1): Konva's Transformer overrides getAbsoluteTransform to ignore
+                // its ancestors — it renders chrome in ABSOLUTE stage px whatever the
+                // zoom group does. So these are plain screen px: 24px targets (WCAG
+                // 2.5.8) when the primary pointer is coarse, the canva-measured 10px
+                // for mice. (The old `value / zoom` props double-compensated: at
+                // zoom ≠ 1 the anchors rendered at size/zoom screen px and Konva's
+                // corner rotate zones (anchorSize × 2) swallowed taps far outside
+                // the element — near-selection taps could never deselect.)
                 borderStroke={SELECTION_COLOR}
-                borderStrokeWidth={2 / zoom}
+                borderStrokeWidth={chrome.borderStrokeWidth}
                 borderDash={undefined}
                 anchorStroke={SELECTION_COLOR}
                 anchorFill="#FFFFFF"
-                anchorSize={10 / zoom}
-                anchorCornerRadius={5 / zoom}
+                anchorSize={chrome.anchorSize}
+                anchorCornerRadius={chrome.anchorCornerRadius}
                 anchorStyleFunc={anchorStyleFunc}
                 anchorStrokeWidth={0}
-                rotateAnchorOffset={26 / zoom}
+                rotateAnchorOffset={chrome.rotateAnchorOffset}
                 rotationSnaps={[0, 45, 90, 135, 180, 225, 270, 315]}
                 rotationSnapTolerance={4}
-                padding={2 / zoom}
+                padding={chrome.padding}
                 useSingleNodeRotation
               />
               {/* snapping guides — canva #9954FF 2px */}

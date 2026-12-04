@@ -3,6 +3,55 @@
 All notable changes to Canvix will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+### Added — v0.35.0: mobile editing M1+M2 — touch-first selection, long-press menus, double-tap zoom, bottom-sheet properties
+
+The displaced v0.16 mobile block's first two epics (ROADMAP §4.1) —
+the last unchecked README promise, shipped on the project's own
+cadence (`docs/MOBILE-EDITING.md`). The pending NLnet application's
+WP3 funded remainder is now M3 plus the responsive-verification audit
+— no deliverable is funded twice.
+
+- **Touch-first selection chrome (M1)** — 24×24 selection handles
+  (WCAG 2.5.8 target-size minimum) whenever the primary pointer is
+  coarse (`(pointer: coarse)` via `useSyncExternalStore` —
+  viewport-agnostic, so a touch laptop with a mouse keeps the 10px
+  chrome); rotation offset and padding scale with it.
+- **Fixed: Transformer chrome was double-compensated** — Konva's
+  Transformer renders anchors/border/padding in ABSOLUTE stage px (it
+  overrides `getAbsoluteTransform` to ignore ancestors), but the props
+  divided every value by zoom: at fit zoom 0.29 the "10px" handles
+  were 34.6 screen px and Konva's corner rotate zones (anchorSize × 2)
+  were 69 screen px invisible squares that swallowed taps far outside
+  a selection — near-selection taps could never deselect. Chrome is now
+  plain screen px; mice finally get true 10px handles at every zoom.
+- **Double-tap zoom (M1)** — canva-mobile toggle: below 100% a
+  double-tap on the page background zooms to exactly 100% anchored at
+  the tap point; at/above it, back to the fit view. Decisions are pure
+  and unit-pinned (`lib/touch-gestures.ts`).
+- **Long-press context menus (M1)** — the touch analogue of
+  right-click: 480ms press with a 12px slop; element presses select
+  first (outermost `cv-element` resolution — nested group children map
+  to their group), empty presses get the page menu. A gesture lock
+  freezes pan/pinch behind the open menu; an Android guard absorbs the
+  synthesized `contextmenu` event. The menu now also closes on outside
+  touchstart — taps on the Konva canvas never synthesize `mousedown`,
+  so it previously could not be dismissed by tapping outside on a
+  phone.
+- **Widened line hit areas (M1)** — line/stroke hit-stroke floor rises
+  from 14 to 44 page-px on coarse pointers (~3× the tappable band at
+  phone zoom); deliberately not zoom-scaled to keep memoized
+  ElementNodes from re-rendering every pinch frame.
+- **Bottom-sheet properties (M2)** — selecting an element on phones
+  shows the full contextual toolbar as a wrap-layout sheet (grab
+  handle, typed element title, close) with 40px targets, replacing the
+  one-row 40-icon horizontal scroll. The canvas stays interactive —
+  tapping empty canvas deselects and the sheet follows.
+- **Acceptance** — 6 unit tests pin the gesture decisions; 6 e2e tests
+  on a Pixel 7 touch context drive real taps, a real held press and
+  the wrap layout (`tests/e2e/mobile-touch.spec.ts`), including the
+  thin-line widened hit band (a tap 5px off the stroke selects where
+  the mouse-era ±2px band could not).
+
 ### Fixed — v0.34.4: hardened release images — the multi-arch pipeline on top of PR #100's native ARM64 builds
 
 The native ARM64 release publishing from PR #100 (itself born from

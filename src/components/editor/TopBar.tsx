@@ -100,7 +100,8 @@ export function TopBar({ onSave, onShortcuts }: { onSave: () => Promise<void>; o
       </span>
 
       {hasSelection ? (
-        /* context toolbar occupies the middle (desktop only; mobile gets the bottom bar) */
+        /* context toolbar occupies the middle (desktop only; mobile gets
+           the bottom-sheet properties — v0.35) */
         <div className="hidden md:flex flex-1 min-w-0 overflow-hidden">
           <ContextToolbar />
         </div>

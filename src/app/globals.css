@@ -229,6 +229,11 @@
 .cv-tbtn[data-dim="true"] { color: var(--cv-text-3); }
 .cv-tbtn:disabled { opacity: 0.4; pointer-events: none; }
 
+/* v0.35 (M2): bottom-sheet properties — 40px targets for thumb use
+ * (comfortable above the WCAG 2.5.8 24px minimum); the wrap layout
+ * itself lives on the .cv-sheet-tools container in PropertiesBar. */
+.cv-sheet-tools .cv-tbtn { height: 40px; min-width: 40px; border-radius: 12px; }
+
 /* popover panels (spacing / transparency / position / alignment).
  * v0.31.2 (issue #121): fixed, like .cv-menu — the panel is anchored
  * with viewport coordinates (ToolbarPopover measures the trigger with

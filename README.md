@@ -484,8 +484,10 @@ project and never unlock exclusive editor features.
 - **Autosave** — designs persist to the database automatically
 - **Export** — PNG, JPG & WebP at 1× / 2× / 3× quality, current page or all pages,
   generated 100% client-side
-- **Responsive** — the same editor adapts to desktop, tablet and mobile with
-  touch gestures (pinch-zoom, drag-to-pan)
+- **Responsive & touch-first** — the same editor adapts to desktop, tablet and
+  mobile: pinch-zoom, drag-to-pan, double-tap zoom toggle, long-press context
+  menus, 24px touch-sized selection handles, and a bottom-sheet properties
+  panel on phones
 
 ## 🚀 Quick start
 
@@ -1326,9 +1328,11 @@ NLnet's [generative-AI policy](https://nlnet.nl/foundation/policies/generativeAI
       the routes *and* the capabilities endpoint), and instance
       settings (sign-ups, anonymous editing). Zero new dependencies;
       decisions on record in `docs/ADMIN.md`. *(v0.16.0)*
-- [ ] Mobile editor polish — touch-first selection handles, gesture
+- [x] Mobile editor polish — touch-first selection handles, gesture
       zoom/pan without modifier keys, bottom-sheet property panels
-      (the responsive groundwork from v0.11.3 makes this tractable)
+      (shipped v0.35: 24px WCAG touch-sized handles, double-tap zoom
+      toggle, long-press context menus, and the wrap-layout properties
+      sheet — `docs/MOBILE-EDITING.md`)
 
 **Path to v1.0** — the living roadmap (what's shipped, what's open,
 what's next, with per-epic status) is **[`ROADMAP.md`](ROADMAP.md)**.

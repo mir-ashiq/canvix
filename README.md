@@ -467,7 +467,7 @@ project and never unlock exclusive editor features.
 - **Drag-and-drop editor** — move, resize and rotate text, shapes, lines, graphics,
   stickers and images on a smooth HTML5 canvas (Konva.js)
 - **Typography** — 15 bundled Google Fonts, bold/italic/underline/strike, letter &
-  line spacing, alignment, colors
+  line spacing, alignment, colors, browser spellcheck while editing
 - **Smart snapping guides** — elements magnetically align to the page center, edges
   and other elements
 - **Layers panel** — reorder, lock, hide and delete any element

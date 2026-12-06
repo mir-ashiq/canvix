@@ -3,6 +3,22 @@
 All notable changes to Canvix will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+### Added — v0.35.1: browser spellcheck in the editing overlays (D10, first slice)
+
+The roadmap called this slice "nearly free" — it is, and now it's on:
+`spellCheck` on the text overlay and the table-cell overlay. The one
+real fix it needed: in the rich-mirror editing mode the overlay's
+glyphs are hidden for the styled mirror, and the native squiggle
+follows the textarea's `color` — so the old `color: transparent` also
+hid the spellcheck underline. The mirror now keeps `color` at the
+element's real fill and hides the glyphs via the `.cv-rich-editing`
+class (`-webkit-text-fill-color: transparent` — as a CSS class because
+React drops `WebkitTextFillColor` from inline style objects): visible
+squiggles, invisible glyphs, styled mirror untouched. Locked by two
+assertions in the rich-text e2e (the spellcheck attribute + the color
+contract, checked once spans exist and the mirror mounts). The
+dedicated "Check spelling" pass (ROADMAP D10's S/M part) remains open.
+
 ### Added — v0.35.0: mobile editing M1+M2 — touch-first selection, long-press menus, double-tap zoom, bottom-sheet properties
 
 The displaced v0.16 mobile block's first two epics (ROADMAP §4.1) —

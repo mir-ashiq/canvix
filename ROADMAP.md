@@ -79,7 +79,7 @@ The original plan's **v0.12, v0.13, v0.14 and v0.15 shipped in full and on plan*
 | D5 — Auto version snapshots before destructive ops | ❌ **open** | — (see §4) |
 | D8 — Tables depth (per-cell fonts, header styling) | 🟡 **partial** | base tables shipped v0.6; depth unstarted |
 | D9 — Brand kit server sync | ✅ | v0.17.0 (server-side brand kits, Wave 2) |
-| D10 — Spellcheck | ❌ **open** | — (see §4) |
+| D10 — Spellcheck | 🟡 **partial** | browser spellcheck in both editing overlays shipped v0.35.1; the "Check spelling" pass open |
 
 #### ✅ v0.15 "Rich Content & Export" (shipped as v0.15.0–v0.15.5, 2026-11-05/06/07) — 100% of planned scope, the roadmap's heaviest phase
 
@@ -188,7 +188,7 @@ The original phase was displaced by the consolidation programme. Its mobile half
 |---|---|---|---|
 | **D5** | ~~Auto version snapshots before destructive ops~~ **✅ shipped v0.24** — template apply, Magic Resize, Translate, Magic Layers and page delete now auto-snapshot the pre-op state (`auto` chip in Version history, 60 s same-reason throttle, preferential prune: old autos evict first, manuals never dropped) | | |
 | **D8** | Tables depth — per-cell font family/size, header styling presets, drag row/col resize | `TableCell` today: `text/fill/bold` only; geometry is pure (`lib/v06-geometry.ts`) | M |
-| **D10** | Spellcheck in the text-editing overlay | The textarea overlay exists; browser spellcheck is nearly free; "Check spelling" pass is the S/M part | S–M |
+| **D10** | ~~Spellcheck in the text-editing overlay~~ **🟡 partial, v0.35.1** — browser spellcheck now on in both overlays (text + table cells); in the rich-mirror mode the squiggle stays visible: `color` keeps the element's real fill (the native underline follows it) and the glyphs hide via the `.cv-rich-editing` class. The dedicated "Check spelling" pass remains | The S/M part is still open | S–M |
 | — | Wave-3 stretch goals: bezier pen tool, boolean shape ops | Deferred explicitly in v0.18 notes; still wanted | M each |
 
 ### 4.3 Wave 5 remainder — export & sharing professionalisation (the named next wave)

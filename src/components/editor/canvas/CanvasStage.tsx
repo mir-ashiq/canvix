@@ -1255,9 +1255,16 @@ export default function CanvasStage() {
           <textarea
             ref={textAreaRef}
             className={`cv-textarea-overlay${editSpans ? ' cv-rich-editing' : ''}`}
-            style={editSpans ? { ...textareaStyle, color: 'transparent', caretColor: editingText.fill } : textareaStyle}
+            style={editSpans
+              ? // v0.35.1 (D10): `color` keeps the element's real fill so the
+                // native spellcheck squiggle renders; the glyphs hide via the
+                // .cv-rich-editing class (-webkit-text-fill-color), because
+                // React drops WebkitTextFillColor from inline style objects
+                { ...textareaStyle, color: editingText.fill, caretColor: editingText.fill }
+              : textareaStyle}
             value={editValue}
             autoFocus
+            spellCheck
             onChange={(e) => {
               const v = e.target.value
               const prev = textEditRef.current
@@ -1303,6 +1310,7 @@ export default function CanvasStage() {
           style={cellStyle}
           value={editValue}
           autoFocus
+          spellCheck
           onChange={(e) => {
             setEditValue(e.target.value)
             // live-update the cell so the rest of the table reflects typing

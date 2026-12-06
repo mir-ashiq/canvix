@@ -158,6 +158,9 @@ test.describe('Rich text (v0.15 R1)', () => {
     await expect(editor).toBeVisible({ timeout: 10_000 })
     await expect(editor).toHaveValue('Hello rich world')
 
+    // ── v0.35.1 (D10): the overlay spellchecks ──
+    await expect(editor).toHaveAttribute('spellcheck', 'true')
+
     // ── select the first word (Home, then Shift+Right ×5) ──
     await editor.press('Home')
     for (let i = 0; i < 5; i++) await editor.press('Shift+ArrowRight')
@@ -169,6 +172,19 @@ test.describe('Rich text (v0.15 R1)', () => {
     // ── apply bold: the styled mirror appears with <strong>Hello</strong> ──
     await boldBtn.click()
     await expect(page.getByTestId('rich-mirror').locator('strong')).toHaveText('Hello')
+
+    // ── v0.35.1 (D10) in rich-mirror mode: the squiggle stays visible —
+    //    the glyphs hide via the .cv-rich-editing class
+    //    (-webkit-text-fill-color: transparent) while `color` keeps the
+    //    element's real fill, because the native underline follows `color`
+    //    (flat text edits directly in the textarea, so this only applies
+    //    once spans exist and the mirror mounts) ──
+    const ta = await editor.evaluate((el: HTMLTextAreaElement) => {
+      const cs = getComputedStyle(el)
+      return { color: cs.color, fill: cs.getPropertyValue('-webkit-text-fill-color') }
+    })
+    expect(ta.color).toBe('rgb(31, 34, 38)') // #1F2226 — the element's fill
+    expect(ta.fill).toBe('rgba(0, 0, 0, 0)') // glyphs hidden, mirror shows
 
     // ── commit (Escape) — the SAVED document carries the spans,
     //    the text is untouched (migration lossless) ──

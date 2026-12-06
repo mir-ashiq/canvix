@@ -543,6 +543,16 @@ input[type="number"] {
   margin: 0;
 }
 
+/* v0.35.1 (D10): rich-mirror editing — hide the overlay's own glyphs
+ * (the styled mirror div is the visible text) while `color` keeps the
+ * element's real fill, so the browser's native spellcheck squiggle
+ * (which follows `color`) still renders. Lives here as a class because
+ * React drops WebkitTextFillColor from inline style objects — the style
+ * attribute never receives it (verified in the e2e probe). */
+.cv-rich-editing {
+  -webkit-text-fill-color: transparent;
+}
+
 /* dark surface helpers */
 .cv-surface {
   background: var(--cv-surface);

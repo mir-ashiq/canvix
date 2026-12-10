@@ -105,7 +105,7 @@ test('transparent background toggle — gated per format, alpha really kept (iss
   await openEditor(page, designId)
   await page.waitForTimeout(600)
 
-  await page.getByLabel('Download').click()
+  await page.getByLabel('Download', { exact: true }).click()
   const dlg = page.getByRole('dialog')
   await expect(dlg.getByText('Download your design')).toBeVisible()
 
@@ -160,7 +160,7 @@ test('transparent background toggle — gated per format, alpha really kept (iss
   // the editor drew the page background again after the capture —
   // reopen the dialog and export WITHOUT the toggle: corners opaque
   await expect(dlg.getByText('Download your design')).toBeHidden()
-  await page.getByLabel('Download').click()
+  await page.getByLabel('Download', { exact: true }).click()
   await expect(dlg.getByText('Download your design')).toBeVisible()
   const toggle2 = dlg.getByRole('checkbox', { name: /Transparent background/ })
   await expect(toggle2).toBeVisible()
@@ -187,7 +187,7 @@ test('transparent background toggle — gated per format, alpha really kept (iss
 
   // per-format gating: JPG explains the flattening, offers quality
   // cards, and the toggle disappears; SVG shows neither control
-  await page.getByLabel('Download').click()
+  await page.getByLabel('Download', { exact: true }).click()
   await expect(dlg.getByText('Download your design')).toBeVisible()
   await dlg.getByRole('button', { name: /^JPG/ }).click()
   await expect(dlg.getByText('JPEG has no transparency — the page background is always flattened in.')).toBeVisible()
@@ -205,7 +205,7 @@ test('JPG quality presets — Low exports fewer bytes than High (issue #145)', a
   await openEditor(page, designId)
   await page.waitForTimeout(600)
 
-  await page.getByLabel('Download').click()
+  await page.getByLabel('Download', { exact: true }).click()
   const dlg = page.getByRole('dialog')
   await expect(dlg.getByText('Download your design')).toBeVisible()
   await dlg.getByRole('button', { name: /^JPG/ }).click()
@@ -226,7 +226,7 @@ test('JPG quality presets — Low exports fewer bytes than High (issue #145)', a
   ])
   const highBytes = readFileSync((await highDl.path())!).length
 
-  await page.getByLabel('Download').click()
+  await page.getByLabel('Download', { exact: true }).click()
   await expect(dlg.getByText('Download your design')).toBeVisible()
   await dlg.getByRole('button', { name: /^JPG/ }).click()
   await group.getByRole('radio', { name: /Small file/ }).click()

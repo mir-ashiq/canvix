@@ -5,16 +5,25 @@ import { readFileSync } from 'node:fs'
  * Issue #145: Canva-style export options — acceptance.
  *
  *   1. the Transparent background toggle exists ONLY for the alpha
- *      raster formats (PNG/WebP); JPG says why not, and the toggle
- *      never appears for the vector/doc formats
+ *      raster formats (PNG/WebP); JPG says why not, and neither
+ *      control appears for the vector formats
  *   2. with the toggle ON, the exported PNG keeps its alpha channel —
  *      the corners (pure page background) are fully transparent, and
  *      the artwork (a solid rect) is still there
- *   3. the File size (quality) preset cards appear for JPG/WebP,
- *      show per-preset size estimates, and a Low export really is
- *      smaller than a High export of the same design
- *   4. the toggle restores the editor afterwards (the bg is drawn
- *      again on the next frame)
+ *   3. the File size (quality) preset cards appear for JPG, show
+ *      per-preset size estimates, and a Low export really is smaller
+ *      than a High export of the same design
+ *
+ * SESSION DISCIPLINE (the CI war story): the dialog auto-closes after
+ * every download (onOpenChange(false) in ExportDialog), and Radix
+ * keeps `body { pointer-events: none }` until the exit animation
+ * finishes — a toolbar click in that window is swallowed, and the
+ * reopen never happens (CI runs 48478605425 / 48481333608 failed
+ * exactly there, twice, while local runs passed). The whole suite's
+ * convention is ONE dialog session per test: format-card assertions
+ * happen inside a single session (test 1), and the quality comparison
+ * uses two pages sharing one context/cookie jar (test 2) — one
+ * export each, zero reopens.
  *
  * Register budget: ONE registration per run (the PR #26 discipline).
  */
@@ -38,7 +47,7 @@ function rectEl(id: string, x: number, y: number): Record<string, unknown> {
   }
 }
 
-/** a page-full of photo-like content so the JPG/WebP quality lever has
+/** a page-full of photo-like content so the JPG quality lever has
  *  real entropy to chew on (flat art collapses to near-identical files) */
 function photoishElements(): Record<string, unknown>[] {
   const els: Record<string, unknown>[] = []
@@ -88,6 +97,16 @@ async function openEditor(page: Page, designId: string) {
       await page.waitForTimeout(1_000)
     }
   }
+  await page.waitForTimeout(600)
+}
+
+/** the toolbar button that opens the export dialog. NOTE { exact: true }:
+ *  after a Radix dialog closes, its data-state="closed" wrapper stays
+ *  mounted in the prod build with the accessible name "Download your
+ *  design", and a substring getByLabel('Download') resolves to BOTH it
+ *  and the toolbar button (strict mode). */
+function downloadButton(page: Page) {
+  return page.getByLabel('Download', { exact: true })
 }
 
 let sharedAccount: { username: string; password: string } | null = null
@@ -99,25 +118,39 @@ test.beforeEach(async ({ page }) => {
   }
 })
 
-test('transparent background toggle — gated per format, alpha really kept (issue #145)', async ({ page }) => {
+test('per-format option gating + transparent PNG keeps its alpha — one dialog session (issue #145)', async ({ page }) => {
   test.setTimeout(180_000)
-  const designId = await createDesign(page, 'export options transparency', [rectEl('r1', 390, 260)])
+  const designId = await createDesign(page, 'export options gating', [rectEl('r1', 390, 260)])
   await openEditor(page, designId)
-  await page.waitForTimeout(600)
 
-  await page.getByLabel('Download', { exact: true }).click()
+  await downloadButton(page).click()
   const dlg = page.getByRole('dialog')
   await expect(dlg.getByText('Download your design')).toBeVisible()
 
-  // PNG (default): the toggle is offered, unchecked
+  // PNG (default): the toggle is offered, unchecked — and PNG is
+  // lossless, so the quality cards must NOT render
   const toggle = dlg.getByRole('checkbox', { name: /Transparent background/ })
   await expect(toggle).toBeVisible()
   await expect(toggle).not.toBeChecked()
-  // PNG is lossless — the quality cards must NOT render
   await expect(dlg.getByRole('radiogroup', { name: 'File size' })).toHaveCount(0)
 
-  // with the toggle ON, the exported PNG keeps alpha at the corners
+  // JPG: explains the flattening, offers the quality cards, no toggle
+  await dlg.getByRole('button', { name: /^JPG/ }).click()
+  await expect(dlg.getByText('JPEG has no transparency — the page background is always flattened in.')).toBeVisible()
+  await expect(dlg.getByRole('checkbox', { name: /Transparent background/ })).toHaveCount(0)
+  await expect(dlg.getByRole('radiogroup', { name: 'File size' })).toBeVisible()
+
+  // SVG: a vector export — neither control applies
+  await dlg.getByRole('button', { name: /^SVG/ }).click()
+  await expect(dlg.getByRole('checkbox', { name: /Transparent background/ })).toHaveCount(0)
+  await expect(dlg.getByRole('radiogroup', { name: 'File size' })).toHaveCount(0)
+
+  // back to PNG: check the toggle and export — still the SAME session
+  await dlg.getByRole('button', { name: /^PNG/ }).click()
+  await expect(toggle).toBeVisible()
+  await expect(toggle).not.toBeChecked()
   await toggle.check()
+
   const [download] = await Promise.all([
     page.waitForEvent('download', { timeout: 120_000 }),
     dlg.getByRole('button', { name: /Download 1 PNG/ }).click(),
@@ -132,10 +165,7 @@ test('transparent background toggle — gated per format, alpha really kept (iss
     c.height = img.naturalHeight
     const ctx = c.getContext('2d')!
     ctx.drawImage(img, 0, 0)
-    const corner = (x: number, y: number) => {
-      const d = ctx.getImageData(x, y, 1, 1).data
-      return d[3]
-    }
+    const corner = (x: number, y: number) => ctx.getImageData(x, y, 1, 1).data[3]
     const centre = ctx.getImageData(Math.floor(c.width / 2), Math.floor(c.height / 2), 1, 1).data
     return {
       topLeft: corner(0, 0),
@@ -147,71 +177,63 @@ test('transparent background toggle — gated per format, alpha really kept (iss
     }
   }, `data:image/png;base64,${png}`)
 
-  // pure page-background corners → alpha 0; the artwork centre → opaque
+  // pure page-background corners → alpha 0; the artwork centre → opaque teal
   expect(alpha.topLeft, 'top-left corner alpha').toBe(0)
   expect(alpha.topRight, 'top-right corner alpha').toBe(0)
   expect(alpha.bottomLeft, 'bottom-left corner alpha').toBe(0)
   expect(alpha.bottomRight, 'bottom-right corner alpha').toBe(0)
   expect(alpha.centreAlpha, 'artwork stays opaque').toBe(255)
   // the artwork is our teal rect — not white pixels, i.e. not the bg
-  expect(Math.abs(alpha.centreColor[0] - 0)).toBeLessThanOrEqual(60)
+  expect(alpha.centreColor[0]).toBeLessThanOrEqual(60)
   expect(alpha.centreColor[1]).toBeGreaterThan(150)
 
-  // the default toggle state was asserted unchecked above, and
-  // captureStage gates on `supports.alpha && transparentBg` — the
-  // default PNG path is exactly the pre-#145 bytes (capture-overlays
-  // pixel-scans that path already).
-  //
-  // per-format gating, after ONE reopen (the prod build races a
-  // SECOND reopen while Radix's closed wrapper is still settling —
-  // CI run 48278854223 taught this the hard way; the single-reopen
-  // pattern is the same one the JPG test below uses):
-  await page.getByLabel('Download', { exact: true }).click()
-  await expect(dlg.getByText('Download your design')).toBeVisible()
-  await dlg.getByRole('button', { name: /^JPG/ }).click()
-  await expect(dlg.getByText('JPEG has no transparency — the page background is always flattened in.')).toBeVisible()
-  await expect(dlg.getByRole('checkbox', { name: /Transparent background/ })).toHaveCount(0)
-  await expect(dlg.getByRole('radiogroup', { name: 'File size' })).toBeVisible()
-
-  await dlg.getByRole('button', { name: /^SVG/ }).click()
-  await expect(dlg.getByRole('checkbox', { name: /Transparent background/ })).toHaveCount(0)
-  await expect(dlg.getByRole('radiogroup', { name: 'File size' })).toHaveCount(0)
+  // the DEFAULT path (toggle untouched) stays today's bytes: the toggle
+  // was asserted unchecked before we touched it, and captureStage gates
+  // on `supports.alpha && transparentBg` — the capture-overlays spec
+  // pixel-scans the default export already.
 })
 
 test('JPG quality presets — Low exports fewer bytes than High (issue #145)', async ({ page }) => {
   test.setTimeout(180_000)
+  // ONE design, TWO pages sharing the context (same cookie jar): each
+  // page opens the dialog exactly once and exports exactly once — the
+  // dialog auto-closes after a download and reopening it is the race
+  // this suite never wins on CI (see the session-discipline note above)
   const designId = await createDesign(page, 'export options quality', photoishElements())
+  const pageLow = await page.context().newPage()
   await openEditor(page, designId)
-  await page.waitForTimeout(600)
+  await openEditor(pageLow, designId)
 
-  await page.getByLabel('Download', { exact: true }).click()
-  const dlg = page.getByRole('dialog')
-  await expect(dlg.getByText('Download your design')).toBeVisible()
-  await dlg.getByRole('button', { name: /^JPG/ }).click()
+  // — High on the first page (preselected = today's behaviour) —
+  await downloadButton(page).click()
+  const dlgHigh = page.getByRole('dialog')
+  await expect(dlgHigh.getByText('Download your design')).toBeVisible()
+  await dlgHigh.getByRole('button', { name: /^JPG/ }).click()
 
-  const group = dlg.getByRole('radiogroup', { name: 'File size' })
-  await expect(group).toBeVisible()
+  const groupHigh = dlgHigh.getByRole('radiogroup', { name: 'File size' })
+  await expect(groupHigh).toBeVisible()
   // three presets with the size hint rendered
-  await expect(group.getByRole('radio')).toHaveCount(3)
-  await expect(group.getByText(/≈/)).toHaveCount(3)
+  await expect(groupHigh.getByRole('radio')).toHaveCount(3)
+  await expect(groupHigh.getByText(/≈/)).toHaveCount(3)
   // High is preselected (today's behaviour — the pure opt-in)
-  await expect(group.getByRole('radio', { name: /Best quality/ })).toHaveAttribute('aria-checked', 'true')
+  await expect(groupHigh.getByRole('radio', { name: /Best quality/ })).toHaveAttribute('aria-checked', 'true')
 
-  // export at High, then at Low — the Low file must be smaller
-  await group.getByRole('radio', { name: /Best quality/ }).click()
   const [highDl] = await Promise.all([
     page.waitForEvent('download', { timeout: 120_000 }),
-    dlg.getByRole('button', { name: /Download 1 JPG/ }).click(),
+    dlgHigh.getByRole('button', { name: /Download 1 JPG/ }).click(),
   ])
   const highBytes = readFileSync((await highDl.path())!).length
 
-  await page.getByLabel('Download', { exact: true }).click()
-  await expect(dlg.getByText('Download your design')).toBeVisible()
-  await dlg.getByRole('button', { name: /^JPG/ }).click()
-  await group.getByRole('radio', { name: /Small file/ }).click()
+  // — Low on the second page, same design —
+  await downloadButton(pageLow).click()
+  const dlgLow = pageLow.getByRole('dialog')
+  await expect(dlgLow.getByText('Download your design')).toBeVisible()
+  await dlgLow.getByRole('button', { name: /^JPG/ }).click()
+  await dlgLow.getByRole('radiogroup', { name: 'File size' }).getByRole('radio', { name: /Small file/ }).click()
+
   const [lowDl] = await Promise.all([
-    page.waitForEvent('download', { timeout: 120_000 }),
-    dlg.getByRole('button', { name: /Download 1 JPG/ }).click(),
+    pageLow.waitForEvent('download', { timeout: 120_000 }),
+    dlgLow.getByRole('button', { name: /Download 1 JPG/ }).click(),
   ])
   const lowBytes = readFileSync((await lowDl.path())!).length
 

@@ -1,7 +1,33 @@
 # Changelog
 
 All notable changes to Canvix will be documented in this file.
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0).
+
+### Added — v0.36.0: Canva-style export options — transparent background & file-size control (issue #145)
+
+Requested by @joanscure: the export dialog had a resolution scale and
+nothing else. Write-up in `docs/EXPORT-OPTIONS.md`.
+
+- **Transparent background (PNG/WebP)** — a checkbox in the export dialog
+  (off by default) that makes `captureStage` skip the page background rect
+  for the capture, in the same hide/restore discipline the grid already
+  follows. The alpha channel survives: logos, stickers and overlays export
+  without the white box. Offered ONLY for the two raster formats whose
+  encoder keeps alpha; the JPG card says why it flattens instead, and the
+  vector/doc/video/GIF formats show no toggle at all.
+- **File size (quality) presets (JPG/WebP)** — Small file (0.6) / Balanced
+  (0.8) / Best quality (legacy 0.94 JPG · 0.92 WebP). High is today's exact
+  behaviour, so the control is a pure opt-in. Each card carries an honest
+  size estimate (`≈ 2.4 MB`) modelled from the encoder, not a promise.
+- **One per-format capability table** (`src/lib/export-options.ts`, the
+  webp-plan precedent: pure, node-testable) drives both the UI and the
+  capture path — `formatSupports(format)` = `{ alpha, quality }`; unknown
+  formats fail closed. 18 unit tests on gating, preset monotonicity and
+  the estimator; 2 browser e2e tests pixel-scan the exported PNG for real
+  alpha corners and prove JPG Low < High on an entropy-heavy design.
+- Regression: the webp e2e's "Download all pages" checkbox is now matched
+  by accessible name (a positional `.first()` grabbed the new toggle,
+  which sorts first in the dialog DOM for WebP).
 
 ### Added — v0.35.1: browser spellcheck in the editing overlays (D10, first slice)
 

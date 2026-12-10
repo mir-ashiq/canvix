@@ -40,14 +40,21 @@ function nextFrame(): Promise<void> {
  * canvas also carries the interaction layer (Transformer handles,
  * selection border, snap guides, marquee), which used to end up in
  * Recent-designs thumbnails and raster exports whenever they were
- * visible at capture time. The grid overlay (a named group inside the
- * elements layer, beneath the artwork) is hidden for the duration of
+ * visible at capture time. The grid overlay (a named group inside
+ * the elements layer, beneath the artwork) is hidden for the duration of
  * the capture and restored right after.
+ *
+ * Issue #145: `transparentBackground` skips the page background rect
+ * (name="page-bg") for the capture, keeping the alpha channel — the
+ * "no white box around my logo" export. Offered only for PNG/WebP,
+ * the formats whose encoder keeps alpha (see src/lib/export-options.ts);
+ * JPEG callers must not pass it (their encoder flattens to black).
  */
 export async function captureStage(opts: {
   pixelScale: number
   mimeType?: 'image/png' | 'image/jpeg' | 'image/webp'
   quality?: number
+  transparentBackground?: boolean
 }): Promise<string> {
   const { stage, layer, pageWidth, pageHeight, zoom, pan } = canvasBridge
   if (!stage || !layer) throw new Error('Canvas not ready')
@@ -67,6 +74,11 @@ export async function captureStage(opts: {
   const grid = layer.findOne('.grid')
   const gridWasVisible = grid ? grid.visible() : false
   if (grid && gridWasVisible) grid.visible(false)
+  // issue #145: skip the page background rect — the alpha channel
+  // survives for PNG/WebP exports (restored in the same finally)
+  const pageBg = layer.findOne('.page-bg')
+  const bgWasVisible = pageBg ? pageBg.visible() : false
+  if (pageBg && opts.transparentBackground) pageBg.visible(false)
   layer.batchDraw()
   try {
     await nextFrame()
@@ -83,10 +95,11 @@ export async function captureStage(opts: {
 
     return url
   } finally {
-    // restore clip + grid state
+    // restore clip + grid + page-background state
     if (prevClip) layer.clip(prevClip)
     else layer.clip(null)
     if (grid && gridWasVisible) grid.visible(true)
+    if (pageBg && bgWasVisible) pageBg.visible(true)
     layer.batchDraw()
   }
 }

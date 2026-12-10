@@ -21,7 +21,14 @@ import {
   type VideoExportEngineDecision,
 } from '@/lib/video-export'
 import { planGifFrames, selectGifPages, type GifPageRange } from '@/lib/gif-plan'
-import { WEBP_QUALITY, assertWebpDataUrl, canvasEncodesWebp } from '@/lib/webp-plan'
+import { assertWebpDataUrl, canvasEncodesWebp } from '@/lib/webp-plan'
+import {
+  QUALITY_PRESETS,
+  estimateRasterBytes,
+  formatEstimate,
+  formatSupports,
+  presetFor,
+} from '@/lib/export-options'
 import { toast } from '@/hooks/use-toast'
 import { Progress } from '@/components/ui/progress'
 import { Button } from '@/components/ui/button'
@@ -91,6 +98,11 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const [format, setFormat] = useState<FormatId>('png')
   const [scale, setScale] = useState(2)
   const [allPages, setAllPages] = useState(false)
+  // issue #145: transparent page background (PNG/WebP only) and the
+  // quality preset for the lossy encoders (JPG/WebP) — default High
+  // keeps today's exact bytes for users who never touch the controls
+  const [transparentBg, setTransparentBg] = useState(false)
+  const [qualityPreset, setQualityPreset] = useState<'low' | 'medium' | 'high'>('high')
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<number | null>(null)
   const [progressLabel, setProgressLabel] = useState('')
@@ -157,6 +169,9 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const pageCount = allPages ? pages.length : 1
   const estWidth = canvasBridge.pageWidth * scale
   const estHeight = canvasBridge.pageHeight * scale
+  // issue #145: the format's option set — one table drives both the
+  // UI below and the run() capture path (no scattered format checks)
+  const supports = formatSupports(format)
 
   // GIF pre-flight: which pages, how long, how many frames — computed
   // BEFORE the export so the dialog can refuse the impossible ones
@@ -317,6 +332,14 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       }
       const mimeType =
         format === 'png' ? 'image/png' : format === 'jpg' ? 'image/jpeg' : 'image/webp'
+      // issue #145: encoder quality from the preset (High = today's
+      // exact behaviour); PNG ignores the lever (lossless), JPG keeps
+      // its 0.94 heritage on High, WebP its WEBP_QUALITY
+      const quality =
+        format === 'png' ? 1 : format === 'jpg' ? presetFor('jpg', qualityPreset) : presetFor('webp', qualityPreset)
+      // issue #145: the alpha formats can skip the page background;
+      // the capability table (not a scattered format check) decides
+      const skipBg = supports.alpha && transparentBg
       const indices = allPages ? pages.map((_, i) => i) : [currentPage]
       const savedPage = currentPage
       for (let k = 0; k < indices.length; k++) {
@@ -329,7 +352,8 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         const url = await captureStage({
           pixelScale: scale,
           mimeType,
-          quality: format === 'webp' ? WEBP_QUALITY : 0.94,
+          quality,
+          transparentBackground: skipBg,
         })
         // honest-degradation guard: if the browser handed back PNG
         // bytes despite the webp request, refuse rather than save a
@@ -548,8 +572,57 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
             <p className="text-[11px] text-muted-foreground mt-2">
               Output: {estWidth} × {estHeight} px per file
             </p>
-              </>
+            {supports.quality && (
+              <div className="mt-3">
+                <p className="text-[11px] text-muted-foreground mb-1.5">
+                  File size (quality)
+                </p>
+                <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="File size">
+                  {QUALITY_PRESETS.map((p) => {
+                    const q = presetFor(format, p.id)
+                    return (
+                      <button
+                        key={p.id}
+                        role="radio"
+                        aria-checked={qualityPreset === p.id}
+                        onClick={() => setQualityPreset(p.id)}
+                        className={cn(
+                          'rounded-xl border-2 p-2.5 text-center transition-all',
+                          qualityPreset === p.id ? 'border-[#00C4CC] bg-[#F0FBFC]' : 'border-black/10 hover:border-black/25',
+                        )}
+                      >
+                        <div className="font-bold text-sm">{p.label}</div>
+                        <div className="text-[11px] text-muted-foreground mt-0.5">
+                          {p.hint} · {formatEstimate(estimateRasterBytes({ format, width: estWidth, height: estHeight, quality: q }))}
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
             )}
+            </>
+            )}
+            {format === 'jpg' ? (
+              <p className="text-[11px] text-muted-foreground mt-2">
+                JPEG has no transparency — the page background is always flattened in.
+              </p>
+            ) : supports.alpha ? (
+              <label className="mt-3 flex items-center justify-between rounded-xl border border-black/10 px-4 py-3 cursor-pointer">
+                <span className="text-sm font-medium">
+                  Transparent background
+                  <span className="block text-[11px] text-muted-foreground font-normal">
+                    Skip the page background — logos, stickers & overlays without a box
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={transparentBg}
+                  onChange={(e) => setTransparentBg(e.target.checked)}
+                  className="accent-[#00C4CC] h-4 w-4"
+                />
+              </label>
+            ) : null}
           </div>
 
           {pages.length > 1 && format !== 'mp4' && format !== 'gif' && (

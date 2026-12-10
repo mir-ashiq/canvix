@@ -135,9 +135,12 @@ test('all-pages WebP export produces one suffixed .webp per page', async ({ page
   await dlg.getByRole('button', { name: /WebP/ }).click()
   await dlg.getByRole('button', { name: '2×' }).click()
 
-  // "Download all pages" — 2 pages → 2 files
-  const allPagesToggle = dlg.getByRole('checkbox')
-  await allPagesToggle.first().check()
+  // "Download all pages" — 2 pages → 2 files. The checkbox is matched
+  // by its accessible name: the issue-#145 transparent-background
+  // toggle also lives in this dialog (and for WebP it comes first in
+  // the DOM), so a positional .first() would grab the wrong control.
+  const allPagesToggle = dlg.getByRole('checkbox', { name: /all pages/i })
+  await allPagesToggle.check()
 
   const downloads: Array<{ name: string; bytes: Buffer }> = []
   page.on('download', async (d) => {

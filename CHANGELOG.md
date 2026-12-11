@@ -3,6 +3,30 @@
 All notable changes to Canvix will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0).
 
+### Release — v0.36.0: version reconciliation, and the first multi-arch container images
+
+The last published tag was v0.31.0 (Nov 25); since then main carried
+its changelog as v0.32.0 → v0.36.0 sections while `package.json`
+stayed at 0.31.0 — the same version-frame drift the v0.31.0 release
+reconciled once before. This release converges every frame at
+**0.36.0**: `package.json` 0.31.0 → 0.36.0, the Word Cloud plugin
+`engines` ceiling <0.32.0 → <0.37.0 (the v0.22.0/v0.23.0 incident
+class, this time by checklist), and the tag **v0.36.0** cut from
+current main.
+
+It also closes the gap Elestio's review found: v0.31.0's GitHub
+Release was published before the release-images pipeline
+(`.github/workflows/release-images.yml`, PRs #100/#101) landed on
+main, so the `release(published)` event fired at a commit where the
+workflow did not exist — `ghcr.io/mir-ashiq/canvix` carried only
+`test-*` staging tags and no `latest`/`vX.Y.Z` was ever pushed.
+v0.36.0 is the first release published WITH the pipeline on main:
+`latest`, `v0.36.0`, `v0.36.0-amd64`, `v0.36.0-arm64` and the
+`latest-*` aliases are built natively per architecture, smoke-tested
+on the exact pushed digest, cosign-signed, and promoted by digest
+(staging → verify → promote — the tested artifact IS the published
+artifact).
+
 ### Added — v0.36.0: Canva-style export options — transparent background & file-size control (issue #145)
 
 Requested by @joanscure: the export dialog had a resolution scale and

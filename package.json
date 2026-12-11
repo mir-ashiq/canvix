@@ -1,6 +1,6 @@
 {
   "name": "canvix",
-  "version": "0.31.0",
+  "version": "0.36.0",
   "private": false,
   "description": "Canvix \u2014 free & open-source graphic design tool. A community-built Canva alternative.",
   "scripts": {

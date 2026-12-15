@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 import { withLogging } from '@/lib/observability'
+import { isSameOrigin, CSRF_REJECTED } from '@/lib/auth/csrf'
+import { resolveCommentAuthor, isCommentAuthor } from '@/lib/comments/author'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -11,6 +13,12 @@ const HEX_COLOR = /^#[0-9a-fA-F]{6}$/
 /**
  * GET /api/designs/[id]/comments — all comment threads for a design.
  * POST — add a comment (top-level pin or reply via parentId).
+ *
+ * v0.36.1 (security): the author identity is DERIVED SERVER-SIDE — the
+ * session user id when logged in, an HttpOnly server-issued guest token
+ * otherwise. Client-supplied `authorId` is ignored entirely (it was
+ * forgeable, which let anyone edit/delete/impersonate another
+ * participant's comments — see the v0.36.1 changelog).
  */
 async function __canvix_get(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
@@ -49,6 +57,7 @@ interface CommentBody {
   x?: number
   y?: number
   elementId?: string
+  /** @deprecated v0.36.1 — ignored; identity comes from the session or HttpOnly cookie */
   authorId?: string
   authorName?: string
   authorColor?: string
@@ -58,6 +67,7 @@ interface CommentBody {
 
 async function __canvix_post(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id: designId } = await params
+  if (!isSameOrigin(req)) return NextResponse.json(CSRF_REJECTED, { status: 403 })
   // v0.12.3 (H5): comment spam brake — humans don't post 60/min.
   const limit = checkRateLimit(req, 'comments:create')
   if (!limit.ok) return rateLimitResponse(limit)
@@ -67,8 +77,12 @@ async function __canvix_post(req: NextRequest, { params }: { params: Promise<{ i
     const text = (body.body ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, 2000)
     if (!text) return NextResponse.json({ error: 'A comment body is required.' }, { status: 400 })
 
-    const authorId = (body.authorId ?? '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40)
-    if (!authorId) return NextResponse.json({ error: 'An author id is required.' }, { status: 400 })
+    // v0.36.1: server-side identity — the ONLY authorId that exists
+    const author = await resolveCommentAuthor(req)
+    const authorId = author.id
+
+    // display name/color stay client-choosable (cosmetic, attribution
+    // is the server-derived authorId above)
     const authorName = (body.authorName ?? '').replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 40) || 'Guest'
     const authorColor = HEX_COLOR.test(body.authorColor ?? '') ? body.authorColor! : '#7630D7'
 
@@ -121,10 +135,10 @@ async function __canvix_post(req: NextRequest, { params }: { params: Promise<{ i
     // broadcast comment activity through the collab event log so live
     // sessions refetch (kind is inert to the document model)
     await db.designEvent
-      .create({ data: { designId, actorId: authorId, kind: 'comment:activity', payload: { commentId: created.id } } })
+      .create({ data: { designId, actorId: author.id, kind: 'comment:activity', payload: { commentId: created.id } } })
       .catch(() => { /* best-effort */ })
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       id: created.id,
       designId: created.designId,
       pageId: created.pageId,
@@ -140,6 +154,8 @@ async function __canvix_post(req: NextRequest, { params }: { params: Promise<{ i
       createdAt: created.createdAt.toISOString(),
       updatedAt: created.updatedAt.toISOString(),
     })
+    if (author.setCookieHeader) res.headers.append('Set-Cookie', author.setCookieHeader)
+    return res
   } catch (err) {
     console.error('[comments POST]', err)
     return NextResponse.json({ error: 'Could not create the comment.' }, { status: 502 })

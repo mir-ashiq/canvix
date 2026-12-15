@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { useEditorStore } from '@/store/editor-store'
 import { getIdentity } from '@/lib/collab/identity'
+import { serverCommentAuthorId } from '@/hooks/use-server-comment-identity'
 import {
   useCommentsStore,
   writeLastReadAt,
@@ -30,12 +31,17 @@ export function useComments(): void {
       if (!res.ok) return
       const list = (await res.json()) as CommentRecord[]
       if (Array.isArray(list)) {
+        // v0.36.1: unread attribution uses the server-derived author id
+        // (same one the mutation routes authorize against); falls back
+        // to the legacy localStorage id only for pre-v0.36.1 rows
         const me = getIdentity().id
+        const serverMe = await serverCommentAuthorId()
         const lastRead = readLastReadAt(designId)
-        setComments(list, me)
+        setComments(list, serverMe ?? me)
         // unread = others' comments newer than our last read
+        const mine = serverMe ?? me
         const unread = new Set(
-          list.filter((c) => c.authorId !== me && Date.parse(c.createdAt) > lastRead && !c.parentId).map((c) => c.id)
+          list.filter((c) => c.authorId !== mine && Date.parse(c.createdAt) > lastRead && !c.parentId).map((c) => c.id)
         )
         useCommentsStore.setState({ unreadIds: unread })
       }

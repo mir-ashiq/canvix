@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { db } from '@/lib/db'
 import { withLogging } from '@/lib/observability'
+import { isSameOrigin, CSRF_REJECTED } from '@/lib/auth/csrf'
+import { resolveCommentAuthor, isCommentAuthor } from '@/lib/comments/author'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -8,41 +10,59 @@ export const maxDuration = 30
 /**
  * PATCH /api/comments/[id] — resolve / reopen / edit own comment.
  * DELETE /api/comments/[id] — delete own comment (or thread with replies).
+ *
+ * v0.36.1 (security): authorization is derived SERVER-SIDE — the
+ * session user id when logged in, the HttpOnly guest token otherwise.
+ * The client-supplied `actorId` body field / query param is IGNORED:
+ * it was forgeable, so anyone could claim to be any comment author.
+ * Resolve/reopen stays open to all viewers (canva parity — toggling a
+ * flag is not an integrity problem); edit/delete require the
+ * server-derived identity to match the row's authorId.
  */
 async function __canvix_patch(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
+  if (!isSameOrigin(req)) return NextResponse.json(CSRF_REJECTED, { status: 403 })
   try {
     const body = (await req.json().catch(() => ({}))) as {
       resolved?: boolean
       body?: string
+      /** @deprecated v0.36.1 — ignored; identity is server-derived */
       actorId?: string
     }
-    const actorId = (body.actorId ?? '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40)
 
     const existing = await db.comment.findUnique({ where: { id } })
     if (!existing) return NextResponse.json({ error: 'Comment not found.' }, { status: 404 })
 
-    // resolve/reopen: anyone in the design can toggle (canva parity)
+    const actor = await resolveCommentAuthor(req)
+
+    // resolve/reopen: anyone viewing the design can toggle (canva
+    // parity) — a boolean flag, not content; attribution is logged
+    // under the server-derived identity
     if (typeof body.resolved === 'boolean') {
       const updated = await db.comment.update({ where: { id }, data: { resolved: body.resolved } })
       await db.designEvent
-        .create({ data: { designId: updated.designId, actorId, kind: 'comment:activity', payload: { commentId: id } } })
+        .create({ data: { designId: updated.designId, actorId: actor.id, kind: 'comment:activity', payload: { commentId: id } } })
         .catch(() => { /* best-effort */ })
-      return NextResponse.json({ ok: true, resolved: updated.resolved })
+      const res = NextResponse.json({ ok: true, resolved: updated.resolved })
+      if (actor.setCookieHeader) res.headers.append('Set-Cookie', actor.setCookieHeader)
+      return res
     }
 
-    // body edit: only the author
+    // body edit: only the author — server-side identity match, never
+    // a client-supplied actorId
     if (typeof body.body === 'string') {
-      if (!actorId || actorId !== existing.authorId) {
+      if (!isCommentAuthor(existing.authorId, actor)) {
         return NextResponse.json({ error: 'Only the author can edit this comment.' }, { status: 403 })
       }
       const text = body.body.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, 2000)
       if (!text) return NextResponse.json({ error: 'A comment body is required.' }, { status: 400 })
       await db.comment.update({ where: { id }, data: { body: text } })
       await db.designEvent
-        .create({ data: { designId: existing.designId, actorId, kind: 'comment:activity', payload: { commentId: id } } })
+        .create({ data: { designId: existing.designId, actorId: actor.id, kind: 'comment:activity', payload: { commentId: id } } })
         .catch(() => { /* best-effort */ })
-      return NextResponse.json({ ok: true })
+      const res = NextResponse.json({ ok: true })
+      if (actor.setCookieHeader) res.headers.append('Set-Cookie', actor.setCookieHeader)
+      return res
     }
 
     return NextResponse.json({ error: 'Nothing to update.' }, { status: 400 })
@@ -54,13 +74,17 @@ async function __canvix_patch(req: NextRequest, { params }: { params: Promise<{ 
 
 async function __canvix_delete(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params
+  if (!isSameOrigin(req)) return NextResponse.json(CSRF_REJECTED, { status: 403 })
   try {
-    const actorId = req.nextUrl.searchParams.get('actorId')?.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) ?? ''
     const existing = await db.comment.findUnique({ where: { id } })
     if (!existing) return NextResponse.json({ error: 'Comment not found.' }, { status: 404 })
 
+    // v0.36.1: the ?actorId= query param is ignored; the server-derived
+    // identity is the only authorization source
+    const actor = await resolveCommentAuthor(req)
+
     // only the author may delete
-    if (!actorId || actorId !== existing.authorId) {
+    if (!isCommentAuthor(existing.authorId, actor)) {
       return NextResponse.json({ error: 'Only the author can delete this comment.' }, { status: 403 })
     }
 
@@ -72,10 +96,12 @@ async function __canvix_delete(req: NextRequest, { params }: { params: Promise<{
     }
 
     await db.designEvent
-      .create({ data: { designId: existing.designId, actorId, kind: 'comment:activity', payload: { commentId: id, deleted: true } } })
+      .create({ data: { designId: existing.designId, actorId: actor.id, kind: 'comment:activity', payload: { commentId: id, deleted: true } } })
       .catch(() => { /* best-effort */ })
 
-    return NextResponse.json({ ok: true })
+    const res = NextResponse.json({ ok: true })
+    if (actor.setCookieHeader) res.headers.append('Set-Cookie', actor.setCookieHeader)
+    return res
   } catch (err) {
     console.error('[comments DELETE]', err)
     return NextResponse.json({ error: 'Could not delete the comment.' }, { status: 502 })

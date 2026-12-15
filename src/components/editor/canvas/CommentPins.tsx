@@ -5,6 +5,7 @@ import { Check, MessageSquare, Send, X } from 'lucide-react'
 import { useEditorStore } from '@/store/editor-store'
 import { buildThreads, useCommentsStore, type CommentRecord } from '@/lib/comments-store'
 import { getIdentity } from '@/lib/collab/identity'
+import { useServerCommentIdentity } from '@/hooks/use-server-comment-identity'
 import { cn } from '@/lib/utils'
 import { toast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
@@ -25,6 +26,7 @@ export function CommentPins({ pan, zoom }: { pan: { x: number; y: number }; zoom
   const comments = useCommentsStore((s) => s.comments)
   const openThreadId = useCommentsStore((s) => s.openThreadId)
 
+  const serverIdentity = useServerCommentIdentity()
   const [draft, setDraft] = useState<{ x: number; y: number; elementId: string | null } | null>(null)
   const [draftText, setDraftText] = useState('')
   const [busy, setBusy] = useState(false)
@@ -71,7 +73,8 @@ export function CommentPins({ pan, zoom }: { pan: { x: number; y: number }; zoom
           x: draft.x / width,
           y: draft.y / height,
           elementId: draft.elementId,
-          authorId: identity.id,
+          // v0.36.1: authorId is derived server-side; only the
+          // cosmetic name/color ride the body
           authorName: identity.name,
           authorColor: identity.color,
           body: text,
@@ -172,6 +175,9 @@ function ThreadBubble({ thread, designId }: { thread: ReturnType<typeof buildThr
   const [replyText, setReplyText] = useState('')
   const [busy, setBusy] = useState(false)
   const me = getIdentity()
+  // v0.36.1: the id the server attributes OUR comments to — what
+  // authorization will check, not the localStorage participant id
+  const { authorId: serverMeId } = useServerCommentIdentity()
 
   const timeAgo = (iso: string) => {
     const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000)
@@ -194,7 +200,6 @@ function ThreadBubble({ thread, designId }: { thread: ReturnType<typeof buildThr
           x: root.x,
           y: root.y,
           parentId: root.id,
-          authorId: me.id,
           authorName: me.name,
           authorColor: me.color,
           body: text,
@@ -217,7 +222,7 @@ function ThreadBubble({ thread, designId }: { thread: ReturnType<typeof buildThr
       const res = await fetch(`/api/comments/${encodeURIComponent(root.id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resolved: !root.resolved, actorId: me.id }),
+        body: JSON.stringify({ resolved: !root.resolved }),
       })
       if (res.ok) {
         // optimistic update for the author + converge with a fresh fetch
@@ -232,7 +237,7 @@ function ThreadBubble({ thread, designId }: { thread: ReturnType<typeof buildThr
   const del = async () => {
     if (!designId) return
     try {
-      const res = await fetch(`/api/comments/${encodeURIComponent(root.id)}?actorId=${encodeURIComponent(me.id)}`, { method: 'DELETE' })
+      const res = await fetch(`/api/comments/${encodeURIComponent(root.id)}`, { method: 'DELETE' })
       if (res.ok) {
         useCommentsStore.getState().removeComment(root.id) // optimistic
         useCommentsStore.getState().setOpenThreadId(null)
@@ -281,7 +286,7 @@ function ThreadBubble({ thread, designId }: { thread: ReturnType<typeof buildThr
         <button className="text-[10px] font-semibold text-white/50 hover:text-white flex items-center gap-1 cursor-pointer" onClick={() => void toggleResolve()}>
           <Check size={10} /> {root.resolved ? 'Reopen' : 'Resolve'}
         </button>
-        {root.authorId === me.id && (
+        {root.authorId === serverMeId && (
           <button className="text-[10px] font-semibold text-white/50 hover:text-red-300 flex items-center gap-1 cursor-pointer" onClick={() => void del()}>
             <X size={10} /> Delete
           </button>

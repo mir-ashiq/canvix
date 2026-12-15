@@ -9,6 +9,7 @@ import {
   type CommentThread,
 } from '@/lib/comments-store'
 import { getIdentity } from '@/lib/collab/identity'
+import { useServerCommentIdentity } from '@/hooks/use-server-comment-identity'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { toast } from '@/hooks/use-toast'
@@ -37,6 +38,9 @@ export function CommentsPanel() {
   const openThreadId = useCommentsStore((s) => s.openThreadId)
   const [filter, setFilter] = useState<Filter>('open')
   const me = getIdentity()
+  // v0.36.1: the id the server attributes OUR comments to — the id
+  // authorization checks; localStorage id is only cosmetic from now on
+  const { authorId: serverMeId } = useServerCommentIdentity()
 
   const threads = useMemo(() => buildThreads(comments), [comments])
   const filtered = useMemo(() => {
@@ -108,7 +112,7 @@ export function CommentsPanel() {
             designId={designId}
             highlighted={openThreadId === t.root.id}
             onFocus={() => focusThread(t)}
-            meId={me.id}
+            meId={serverMeId ?? ''}
             pageIndex={Math.max(0, findPageIndex(t.root.pageId))}
           />
         ))}
@@ -151,7 +155,6 @@ function ThreadCard({
           x: root.x,
           y: root.y,
           parentId: root.id,
-          authorId: getIdentity().id,
           authorName: getIdentity().name,
           authorColor: getIdentity().color,
           body: text,
@@ -173,7 +176,7 @@ function ThreadCard({
       const res = await fetch(`/api/comments/${encodeURIComponent(root.id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ resolved: !root.resolved, actorId: getIdentity().id }),
+        body: JSON.stringify({ resolved: !root.resolved }),
       })
       if (res.ok) {
         // optimistic — the author sees the resolved state immediately,
@@ -189,10 +192,7 @@ function ThreadCard({
   const deleteComment = async () => {
     if (!designId) return
     try {
-      const res = await fetch(
-        `/api/comments/${encodeURIComponent(root.id)}?actorId=${encodeURIComponent(getIdentity().id)}`,
-        { method: 'DELETE' }
-      )
+      const res = await fetch(`/api/comments/${encodeURIComponent(root.id)}`, { method: 'DELETE' })
       if (res.ok) {
         useCommentsStore.getState().removeComment(root.id)
         window.dispatchEvent(new CustomEvent('canvix:comments-changed'))

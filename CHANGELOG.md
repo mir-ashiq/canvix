@@ -3,6 +3,50 @@
 All notable changes to Canvix will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0).
 
+### Security — v0.36.1: broken access control in the comment routes closed (same-day patch)
+
+Reported by Dracaryxxd (<nemazuavoon@gmail.com>) under the coordinated
+disclosure policy, tested against v0.36.0 `d0c249a` on a local instance —
+the project's second coordinated security report.
+
+- **The flaw.** The comment routes trusted identity values supplied by
+  the browser: `POST /api/designs/[id]/comments` wrote the
+  client-supplied `authorId`/`authorName` onto the comment, and
+  `PATCH`/`DELETE /api/comments/[id]` gated edit/delete on a
+  client-supplied `actorId`. The listing route (`GET
+  /api/designs/[id]/comments`) returns every comment's `authorId`, so
+  a visitor with no account and no cookie could edit or delete another
+  participant's comments, or post under their display name. Integrity
+  and attribution failure, not confidentiality (comments were already
+  public through the same route).
+- **The fix — identity is derived server-side, never supplied.**
+  Logged-in users are `user:<id>` (from the session); guests get a
+  128-bit server-issued token in an **HttpOnly `canvix_comment_author`
+  cookie** (`src/lib/comments/author.ts`) — unreadable and unforgeable
+  from JavaScript, 180-day lifetime, SameSite=Lax. `POST` attributes
+  from that identity and ignores client-supplied `authorId` entirely;
+  `PATCH`/`DELETE` authorize against it and ignore the legacy
+  `actorId` body field / `?actorId=` param. Display name and color
+  remain client-choosable (cosmetic); attribution is server-owned.
+  `GET /api/comments/whoami` exposes the derived id (already public
+  in every listing) so the UI gates its affordances on the SAME
+  identity the server authorizes against.
+- **CSRF gates** (the house `isSameOrigin` pattern) now cover all
+  three comment mutations — they previously had none; a cross-site
+  form could have driven the same endpoints.
+- **Legacy rows are read-only by design.** Comments written before
+  v0.36.1 carry client-generated ids (`p_…`) that no server identity
+  can ever match — the safe failure mode: they can still be resolved
+  and replied to, but edited/deleted by nobody. Resolve/reopen stays
+  open to any viewer (Canva parity — a flag, not content).
+- **Regression suite:** 13 route-level tests
+  (`src/app/api/comments/[id]/route.test.ts`) covering the exact
+  reported exploit path — the impersonating visitor passing the
+  victim's `actorId` gets 403; a different guest cookie gets 403;
+  the true author still edits/deletes; client-supplied `authorId` on
+  POST is ignored; the guest token is HttpOnly and stable; legacy
+  rows refuse even the "correct" legacy id.
+
 ### Release — v0.36.0: version reconciliation, and the first multi-arch container images
 
 The last published tag was v0.31.0 (Nov 25); since then main carried

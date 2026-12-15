@@ -459,7 +459,7 @@ jobs:
           m=json.load(sys.stdin)
           print(m['config']['digest'])
           " \
-                | { read -r CFG; curl -fsS -H "Authorization: Bearer $TOK" \
+                | { read -r CFG; curl -fsSL -H "Authorization: Bearer $TOK" \
                      "https://ghcr.io/v2/$GHCR_OWNER/canvix/blobs/$CFG"; } \
                 | python3 -c "
           import json,sys

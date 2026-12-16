@@ -3,6 +3,40 @@
 All notable changes to Canvix will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0).
 
+### Release — v0.36.2: the BG remover works on first click for keyless self-hosters (issue #156)
+
+Reported by **@JrekCO** (issue #156): instances with no AI provider
+keys — a supported, advertised setup — hit a dead end on first BG-remover
+use: the engine preference defaulted to `provider`, the request failed
+with `NO_PROVIDER`, and the popover asked the user to flip the toggle
+themselves. Three changes, all aimed at the same outcome — background
+removal works on first click with no keys, and no photo leaves the
+browser:
+
+- **Auto-default to the on-device engine on keyless instances.**
+  `getImageToolsEngine()` now folds in the instance's image-edit
+  availability, recorded by the same `/api/ai/capabilities` probe the
+  panels already run (`noteImageEditAvailability`). A stored user
+  preference always wins; provider-bearing instances keep today's
+  `provider` default exactly as before; a failed or not-yet-landed
+  probe keeps the historical default (offline mid-session never
+  silently switches engines). The popovers re-sync when the probe
+  lands, not only on open.
+- **Self-hosted model assets: `NEXT_PUBLIC_CANVIX_BG_MODEL_PATH`.** The
+  on-device path's ~40 MB ONNX model + wasm normally fetch from
+  staticimgly.com on first use; fully offline/private instances can now
+  mirror the package's dist into `/public` and point the env var at it
+  — documented in `.env.example` with the copy steps. Unset → the
+  library CDN, exactly as before.
+- Upscale shares the engine preference, so a keyless instance defaults
+  its engine the same way (its provider path was already a soft-fallback;
+  the default is now consistent too).
+
+7 new tests in `src/lib/image-tools-engine.test.ts` — probe-lands
+flip, provider-instance no-op, stored-preference precedence both
+directions, failed-probe fallback, garbage values ignored, SSR
+degradation.
+
 ### Security — v0.36.1: broken access control in the comment routes closed (same-day patch)
 
 Reported by Dracaryxxd (<nemazuavoon@gmail.com>) under the coordinated

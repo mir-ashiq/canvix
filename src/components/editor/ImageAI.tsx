@@ -10,6 +10,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { toast } from '@/hooks/use-toast'
 import { getImageToolsEngine, setImageToolsEngine, IMAGE_TOOL_ENGINES, type ImageToolsEngine } from '@/lib/image-tools-engine'
+import { useAICapabilities } from '@/hooks/use-ai-capabilities'
+
+// v0.36.2 (issue #156): self-hosted model assets (CANVIX_BG_MODEL_PATH)
+// — NEXT_PUBLIC_ so it is inlined into the client bundle at build time.
+const BG_MODEL_PUBLIC_PATH = process.env.NEXT_PUBLIC_CANVIX_BG_MODEL_PATH ?? ''
 
 interface EditResponse {
   dataUrl?: string
@@ -249,14 +254,24 @@ export function BgRemoverPopover({ el }: { el: ImageElement }) {
   const [engine, setEngine] = useState<ImageToolsEngine>('provider')
   const [error, setError] = useState('')
 
-  // re-sync the shared per-browser preference whenever the popover opens
-  // (render-time adjust — the React-docs pattern, not an effect)
+  // v0.36.2 (issue #156): the probe records whether this instance has
+  // an image-edit provider; getImageToolsEngine() folds that in — a
+  // stored preference still wins, a keyless instance auto-defaults to
+  // the on-device engine instead of a guaranteed NO_PROVIDER error.
+  const { loaded: aiLoaded } = useAICapabilities()
+
+  // re-sync the shared per-browser preference whenever the popover
+  // opens AND when the probe lands (render-time adjust — the
+  // React-docs pattern, not an effect)
   const [lastOpen, setLastOpen] = useState(false)
-  if (open !== lastOpen) {
+  const [lastProbe, setLastProbe] = useState(false)
+  const probeChanged = aiLoaded !== lastProbe
+  if (open !== lastOpen || probeChanged) {
     setLastOpen(open)
-    if (open) {
+    setLastProbe(aiLoaded)
+    if (open || probeChanged) {
       setEngine(getImageToolsEngine())
-      setError('')
+      if (open) setError('')
     }
   }
 
@@ -273,6 +288,11 @@ export function BgRemoverPopover({ el }: { el: ImageElement }) {
     setPhase('removing')
     const result = await removeBackground(blob, {
       output: { format: 'image/png' },
+      // v0.36.2 (issue #156): CANVIX_BG_MODEL_PATH points the ~40 MB
+      // ONNX model + wasm fetch at self-hosted assets (e.g.
+      // /bg-removal/ mirrored into /public) — fully offline instances
+      // never touch staticimgly.com. Empty/unset = the library CDN.
+      publicPath: BG_MODEL_PUBLIC_PATH || undefined,
       progress: (key, current, total) => {
         if (key.startsWith('fetch:')) {
           setPhase('model')
@@ -642,14 +662,24 @@ export function UpscaleButton({ el }: { el: ImageElement }) {
   const [engine, setEngine] = useState<ImageToolsEngine>('provider')
   const [error, setError] = useState('')
 
-  // re-sync the shared per-browser preference whenever the popover opens
-  // (render-time adjust — the React-docs pattern, not an effect)
+  // v0.36.2 (issue #156): the probe records whether this instance has
+  // an image-edit provider; getImageToolsEngine() folds that in — a
+  // stored preference still wins, a keyless instance auto-defaults to
+  // the on-device engine instead of a guaranteed NO_PROVIDER error.
+  const { loaded: aiLoaded } = useAICapabilities()
+
+  // re-sync the shared per-browser preference whenever the popover
+  // opens AND when the probe lands (render-time adjust — the
+  // React-docs pattern, not an effect)
   const [lastOpen, setLastOpen] = useState(false)
-  if (open !== lastOpen) {
+  const [lastProbe, setLastProbe] = useState(false)
+  const probeChanged = aiLoaded !== lastProbe
+  if (open !== lastOpen || probeChanged) {
     setLastOpen(open)
-    if (open) {
+    setLastProbe(aiLoaded)
+    if (open || probeChanged) {
       setEngine(getImageToolsEngine())
-      setError('')
+      if (open) setError('')
     }
   }
 

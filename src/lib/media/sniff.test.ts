@@ -45,8 +45,14 @@ describe('canonicalMediaMime — the exact init allowlist', () => {
     expect(canonicalMediaMime('video/quicktime')).toBe('video/quicktime')
   })
 
-  it('rejects image/svg+xml and every active-content shape — the v0.30 vector', () => {
-    expect(canonicalMediaMime('image/svg+xml')).toBeNull()
+  it('accepts image/svg+xml (v0.36.3, #159 — sanitizer-gated) and rejects every other active-content shape', () => {
+    // SVG is now accepted at init — the bytes must still pass the
+    // accept-or-reject sanitizer at finalize and on every GET (the
+    // SVG uploads describe block below); the v0.31 concern (stored
+    // script served inline) is answered by the sanitizer gate, the
+    // sandbox CSP on every media response, and re-verification per
+    // response.
+    expect(canonicalMediaMime('image/svg+xml')).toBe('image/svg+xml')
     expect(canonicalMediaMime('text/html')).toBeNull()
     expect(canonicalMediaMime('application/xhtml+xml')).toBeNull()
     expect(canonicalMediaMime('text/xml')).toBeNull()
@@ -131,5 +137,54 @@ describe('mayServeInline — the GET gate', () => {
     // legacy row claiming a raster while carrying SVG bytes
     expect(mayServeInline(SVG_POC, 'image/png')).toBe(false)
     expect(mayServeInline(HTML, 'text/html')).toBe(false)
+  })
+})
+
+// ── v0.36.3 (issue #159, JrekCO): sanitized SVG uploads ─────────────
+describe('SVG uploads — accept-or-reject at both gates (issue #159)', () => {
+  const CLEAN_ICON = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z" fill="currentColor"/></svg>',
+  )
+  const SVG_SCRIPT = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+  )
+  const SVG_ONLOAD = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><rect width="10" height="10"/></svg>',
+  )
+  const SVG_EXTERNAL_HREF = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="https://evil.example/x"><rect width="10" height="10"/></a></svg>',
+  )
+  const SVG_ENTITY_JS = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg"><a href="&#106;avascript:alert(1)"><rect width="10" height="10"/></a></svg>',
+  )
+
+  it('init: image/svg+xml is now a canonical accepted type', () => {
+    expect(canonicalMediaMime('image/svg+xml')).toBe('image/svg+xml')
+  })
+
+  it('finalize: a clean SVG passes the byte gate', () => {
+    expect(uploadBytesMatchMime(CLEAN_ICON, 'image/svg+xml')).toBe(true)
+  })
+
+  it('finalize: SVG carrying script, handlers, external hrefs, or entity-encoded javascript: is rejected', () => {
+    expect(uploadBytesMatchMime(SVG_SCRIPT, 'image/svg+xml')).toBe(false)
+    expect(uploadBytesMatchMime(SVG_ONLOAD, 'image/svg+xml')).toBe(false)
+    expect(uploadBytesMatchMime(SVG_EXTERNAL_HREF, 'image/svg+xml')).toBe(false)
+    expect(uploadBytesMatchMime(SVG_ENTITY_JS, 'image/svg+xml')).toBe(false)
+    // the original report's exact payload stays rejected
+    expect(uploadBytesMatchMime(SVG_POC, 'image/svg+xml')).toBe(false)
+  })
+
+  it('GET: a clean SVG streams inline as image/svg+xml; anything else is the download path', () => {
+    expect(mayServeInline(CLEAN_ICON, 'image/svg+xml')).toBe(true)
+    expect(mayServeInline(SVG_SCRIPT, 'image/svg+xml')).toBe(false)
+    // a legacy row claiming raster while carrying SVG bytes: still a download
+    expect(mayServeInline(CLEAN_ICON, 'image/png')).toBe(false)
+  })
+
+  it('raster and container claims are untouched by the SVG path', () => {
+    expect(uploadBytesMatchMime(PNG, 'image/png')).toBe(true)
+    expect(mayServeInline(PNG, 'image/png')).toBe(true)
+    expect(uploadBytesMatchMime(SVG_POC, 'image/png')).toBe(false)
   })
 })

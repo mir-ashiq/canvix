@@ -6,6 +6,7 @@ import { describe, it, expect } from 'vitest'
 import {
   serializeEnvelope,
   parseEnvelope,
+  parseEnvelopeTimestamp,
   sanitizePastedElements,
   readPastedElements,
   capturePastedImage,
@@ -283,5 +284,39 @@ describe('readPastedElements / pastedImageFile (DataTransfer stubs)', () => {
     // non-image / non-file items are ignored
     expect(capturePastedImage(dt({}, [{ kind: 'string', type: 'text/plain' }]))).toBeNull()
     expect(capturePastedImage(dt({}, [{ kind: 'file', type: 'text/csv', file }]))).toBeNull()
+  })
+})
+
+// ── v0.36.3 (issue #158): envelope freshness timestamps ──────────────
+describe('envelope timestamps — the stale-copy guard (issue #158)', () => {
+  it('serializeEnvelope stamps a copy timestamp', () => {
+    const before = Date.now()
+    const text = serializeEnvelope([textEl() as never])
+    const t = parseEnvelopeTimestamp(text)
+    const after = Date.now()
+    expect(t).toBeGreaterThanOrEqual(before)
+    expect(t).toBeLessThanOrEqual(after)
+  })
+
+  it('envelopes still round-trip (the t field does not disturb parsing)', () => {
+    const text = serializeEnvelope([textEl() as never])
+    expect(parseEnvelope(text)).toHaveLength(1)
+  })
+
+  it('pre-v0.36.3 envelopes (no t) read as timestamp 0 — old, never fresher', () => {
+    const legacy = JSON.stringify({ app: 'canvix', v: 1, elements: [textEl()] })
+    expect(parseEnvelopeTimestamp(legacy)).toBe(0)
+  })
+
+  it('corrupt text reads as 0, never throws', () => {
+    expect(parseEnvelopeTimestamp('not json')).toBe(0)
+    expect(parseEnvelopeTimestamp('')).toBe(0)
+    expect(parseEnvelopeTimestamp('{"app":"canvix","t":"later"}')).toBe(0)
+  })
+
+  it('a hostile/absent t is ignored by element parsing', () => {
+    const hostile = JSON.stringify({ app: 'canvix', v: 1, t: 'not-a-number', elements: [textEl()] })
+    expect(parseEnvelope(hostile)).toHaveLength(1)
+    expect(parseEnvelopeTimestamp(hostile)).toBe(0)
   })
 })

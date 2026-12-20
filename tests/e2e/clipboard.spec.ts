@@ -55,6 +55,28 @@ async function register(page: Page, tag: string): Promise<string> {
 // one account per FILE (tests run sequentially, workers: 1) — the
 // suite-wide register budget is 5/h/IP, so the read-only test's
 // design owner logs in here instead of registering a 3rd user
+// v0.36.3 (#158 tests): one account shared by the two new regression
+// tests — registering twice per file starved the 5/h/IP register
+// limiter on repeat dev runs. First call registers, later calls log in.
+let ISSUE158_ACCOUNT: { username: string; password: string } | null = null
+
+async function sharedAccount(page: Page): Promise<{ username: string; password: string }> {
+  if (ISSUE158_ACCOUNT) {
+    const res = await page.request.post('/api/auth/login', { data: ISSUE158_ACCOUNT })
+    expect(res.status()).toBe(200)
+    return ISSUE158_ACCOUNT
+  }
+  const username = `d2_158_${Date.now().toString(36)}`
+  const password = `D2-E2e-${username}-17!q`
+  const res = await page.request.post('/api/auth/register', { data: { username, password } })
+  if (res.status() === 429) {
+    throw new Error('register limiter hit — wait or lower the test count')
+  }
+  expect(res.status()).toBeLessThan(300)
+  ISSUE158_ACCOUNT = { username, password }
+  return ISSUE158_ACCOUNT
+}
+
 let SHARED_ACCOUNT: { username: string; password: string } | null = null
 
 async function createDesign(page: Page, name: string, elements: unknown[]): Promise<string> {
@@ -117,6 +139,86 @@ test.describe('System clipboard (v0.14 D2)', () => {
     const pasted = doc.pages[0].elements.find((e) => e.type === 'text')
     expect(pasted?.id).not.toBe(TEXT_ELEMENT.id)
     expect(pasted?.x).toBe(TEXT_ELEMENT.x + 32) // paste offset
+    await ctx.close()
+  })
+
+  // v0.36.3 (issue #158): one Ctrl+V must insert exactly one copy.
+  // Before the fix, the keydown handler pasted from the internal
+  // clipboard AND the native paste event pasted again from the system
+  // clipboard — two inserts per keystroke.
+  test('one Ctrl+V pastes exactly once (issue #158)', async ({ browser }) => {
+    const ctx = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] })
+    const page = await ctx.newPage()
+    // issue #158 regression tests share ONE account (the register
+    // limiter is 5/h/IP — repeated dev runs would starve it). First
+    // run registers; reruns log in.
+    const shared = await sharedAccount(page)
+    const design = await createDesign(page, `cvx_158_single_${shared.username}`, [TEXT_ELEMENT])
+    await openEditor(page, design)
+
+    // select the text element through the layers tab
+    await page.getByRole('button', { name: 'Tools', exact: true }).click()
+    await page.getByRole('button', { name: 'Layers', exact: true }).click()
+    await page.getByText('clipboard payload', { exact: true }).click()
+
+    await page.keyboard.press('Control+c')
+    await page.waitForTimeout(1_000) // the async system-clipboard mirror lands
+    await page.keyboard.press('Control+v')
+
+    // exactly ONE copy appears — not two, despite both the (now inert)
+    // keydown path and the native paste event firing for the keystroke
+    await expect
+      .poll(() => elementCount(page, design, (e) => e.type === 'text' && e.text === 'clipboard payload'), { timeout: 15_000 })
+      .toBe(1)
+    await ctx.close()
+  })
+
+  // v0.36.3 (issue #158): the stale-copy variant. Copy A, paste (1
+  // copy of A). Select B, copy — then ONE Ctrl+V must yield exactly
+  // one copy of B and ZERO extra copies of A. Before the fix the
+  // async system mirror could still hold A's envelope, and the native
+  // paste re-inserted it alongside the keydown paste of B.
+  test('copy A then copy B: one Ctrl+V pastes B only, never a stale A (issue #158)', async ({ browser }) => {
+    const ctx = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] })
+    const page = await ctx.newPage()
+    const shared = await sharedAccount(page)
+    const A = { ...TEXT_ELEMENT, id: 'txt_158_a', text: 'alpha payload', y: 90 }
+    const B = { ...TEXT_ELEMENT, id: 'txt_158_b', text: 'beta payload', y: 260 }
+    const design = await createDesign(page, `cvx_158_stale_${shared.username}`, [A, B])
+    await openEditor(page, design)
+
+    // copy A, then immediately select B and copy it — before the async
+    // system-clipboard mirror of A has necessarily landed
+    await page.getByRole('button', { name: 'Tools', exact: true }).click()
+    await page.getByRole('button', { name: 'Layers', exact: true }).click()
+    await page.getByText('alpha payload', { exact: true }).click()
+    await page.keyboard.press('Control+c')
+    // click B and WAIT until the row shows the selected (purple) class —
+    // only then does its Ctrl+C copy B rather than re-copying A
+    await page.getByText('beta payload', { exact: true }).click({ timeout: 5_000 })
+    await expect
+      .poll(
+        async () => {
+          const cls = await page
+            .getByText('beta payload', { exact: true })
+            .evaluate((el) => (el.parentElement as HTMLElement | null)?.className ?? '')
+          return cls.includes('7630D7')
+        },
+        { timeout: 5_000 },
+      )
+      .toBe(true)
+    await page.keyboard.press('Control+c')
+    await page.waitForTimeout(1_500) // both mirrors land; B is the fresh one
+
+    await page.keyboard.press('Control+v')
+
+    // exactly one copy of B appears — and zero extra copies of A
+    await expect
+      .poll(() => elementCount(page, design, (e) => e.type === 'text' && e.text === 'beta payload'), { timeout: 15_000 })
+      .toBe(2) // B itself + exactly one paste
+    await expect
+      .poll(() => elementCount(page, design, (e) => e.type === 'text' && e.text === 'alpha payload'), { timeout: 15_000 })
+      .toBe(1) // A itself, never a stale re-paste
     await ctx.close()
   })
 

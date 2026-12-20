@@ -1,3 +1,7 @@
+// v0.36.3 (#159): the accept-or-reject SVG sanitizer the plugin
+// renderer output already goes through (src/lib/plugins/sanitize-svg.ts).
+import { sanitizePluginSvg } from '@/lib/plugins/sanitize-svg'
+
 // ─────────────────────────────────────────────────────────────
 // Media store type verification (v0.31 security hardening).
 //
@@ -40,6 +44,14 @@ export const INLINE_SAFE_IMAGE_MIMES = [
  *  Deliberately exact — no prefix matching, ever again. */
 export const MEDIA_MIME_ALLOWLIST: ReadonlySet<string> = new Set([
   ...INLINE_SAFE_IMAGE_MIMES,
+  // v0.36.3 (issue #159, JrekCO): sanitized SVG is accepted — the
+  // uploads UI has always advertised it. It is NOT in
+  // INLINE_SAFE_IMAGE_MIMES: an SVG document can carry script, so it
+  // only ever streams with the sandbox CSP + nosniff + the sanitizer
+  // gate below (accept-or-reject, never rewrite — the sanitizer is
+  // the same battle-tested one the plugin renderer output goes
+  // through; anything it dislikes is refused before storage).
+  'image/svg+xml',
   // audio containers
   'audio/mpeg',
   'audio/mp4',
@@ -137,8 +149,24 @@ export function sniffIsMediaContainer(b: Uint8Array): boolean {
  *  audio/video must carry a known container signature. */
 export function uploadBytesMatchMime(bytes: Uint8Array, declaredMime: string): boolean {
   if (isAudioVideoMime(declaredMime)) return sniffIsMediaContainer(bytes)
+  // v0.36.3 (#159): SVG bytes must pass the sanitizer to be stored at
+  // all — accept-or-reject, no rewriting, same rules the plugin
+  // renderer output obeys.
+  if (declaredMime === 'image/svg+xml') return svgPassesSanitizer(bytes)
   const sniffed = sniffImageMime(bytes)
   return sniffed !== null && sniffed === declaredMime
+}
+
+/** v0.36.3 (#159): do these bytes decode as text and pass the strict
+ *  SVG sanitizer? (Accept-or-reject — see sanitize-svg.ts.) */
+function svgPassesSanitizer(bytes: Uint8Array): boolean {
+  try {
+    const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+    const verdict = sanitizePluginSvg(text)
+    return verdict.ok
+  } catch {
+    return false
+  }
 }
 
 /** GET-time verdict: may these bytes be served inline as the
@@ -147,5 +175,10 @@ export function uploadBytesMatchMime(bytes: Uint8Array, declaredMime: string): b
  *  trust nothing that was stored before this hardening shipped. */
 export function mayServeInline(bytes: Uint8Array, storedMime: string): boolean {
   if (isAudioVideoMime(storedMime)) return sniffIsMediaContainer(bytes)
+  // v0.36.3 (#159): an SVG row re-proves itself on every response —
+  // sanitized bytes stream as image/svg+xml under the sandbox CSP;
+  // anything else is the opaque-download path like every other
+  // unverifiable claim.
+  if (storedMime === 'image/svg+xml') return svgPassesSanitizer(bytes)
   return sniffImageMime(bytes) === storedMime
 }

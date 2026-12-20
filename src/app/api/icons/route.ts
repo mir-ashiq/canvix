@@ -18,7 +18,23 @@ export const maxDuration = 15
 // feed an upstream URL: query ≤ 60 chars of word characters, and
 // prefix/name are [a-z0-9-]+ only.
 
-const API = 'https://api.iconify.design'
+// v0.36.3 (issue #159, JrekCO): CANVIX_ICONIFY_API_URL lets self-hosters
+// point the proxy at their own Iconify deployment (the official iconify/api
+// Docker image) instead of the public CDN — same operator-config pattern
+// as CANVIX_CUSTOM_FONTS. Default unchanged: the public free API.
+// the env override must be a plain http(s) origin — anything else
+// (javascript:, embedded credentials, query strings) is refused at boot
+function resolveIconifyBase(raw: string | undefined): string {
+  const base = (raw || 'https://api.iconify.design').trim().replace(/\/+$/, '')
+  try {
+    const u = new URL(base)
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('bad protocol')
+    return u.origin
+  } catch {
+    return 'https://api.iconify.design'
+  }
+}
+const API = resolveIconifyBase(process.env.CANVIX_ICONIFY_API_URL)
 const Q_RE = /^[\w +'-]{1,60}$/
 const NAME_RE = /^[a-z0-9-]{1,64}$/
 const COLOR_RE = /^#[0-9a-fA-F]{3,8}$/ // searchParams already URI-decodes %23
@@ -34,7 +50,7 @@ async function __canvix_get(req: NextRequest) {
 
   // svg fetch: /api/icons?svg=mdi:home&color=%23FF0000
   if (svg) {
-    const limit = checkRateLimit(req, 'icons:search')
+    const limit = checkRateLimit(req, 'icons:thumb')
     if (!limit.ok) return rateLimitResponse(limit)
     const [prefix, name] = svg.split(':')
     if (!prefix || !name || !NAME_RE.test(prefix) || !NAME_RE.test(name)) {

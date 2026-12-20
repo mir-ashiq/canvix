@@ -46,6 +46,7 @@ export type RateLimitBucket =
   | 'stockphoto:search'
   | 'stocksound:search'
   | 'icons:search'
+  | 'icons:thumb'
   | 'templates:fill'
   | 'keys:create'
 
@@ -95,8 +96,16 @@ export const RATE_LIMITS: Record<RateLimitBucket, RateLimitConfig> = {
   'stocksound:search': { windowMs: 60_000, max: 20 },
   // v0.17 (Wave 2): iconify search/svg proxy — free public API, no key,
   // but every hit is outbound traffic from the Worker; the panel debounces
-  // at 500 ms and caches, so 30/min per IP is generous for humans
+  // at 500 ms and caches, so 30/min per IP is generous for humans.
+  // v0.36.3 (issue #159, JrekCO): the ONE shared 30/min bucket could be
+  // exhausted by a single 60-thumbnail search — thumbnails now ride
+  // their own bucket. Search keeps the tight 30/min (it spends an
+  // upstream /search per keystroke-debounced call); thumbnails are
+  // per-icon fetches that one search already legitimately needs 60 of,
+  // so their ceiling is 300/min — a full search plus color-reloads
+  // plus repeat searches, still capped against runaway scraping.
   'icons:search': { windowMs: 60_000, max: 30 },
+  'icons:thumb': { windowMs: 60_000, max: 300 },
   // v0.17 (Wave 2): template fill renders documents (CPU) and may create
   // designs in persist mode — 30/min per IP covers CSV batches (≤ 100
   // rows each) while blocking bulk-abuse

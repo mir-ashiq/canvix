@@ -59,7 +59,7 @@ async function __canvix_post(req: NextRequest) {
       return NextResponse.json(
         {
           error:
-            'Unsupported file type. PNG, JPEG, GIF, WebP, AVIF and BMP images plus common audio and video files are supported; SVG and HTML are not.',
+            'Unsupported file type. PNG, JPEG, GIF, WebP, AVIF and BMP images plus common audio and video files are supported; SVG is accepted when it passes the sanitizer; HTML is not.',
         },
         { status: 415 },
       )

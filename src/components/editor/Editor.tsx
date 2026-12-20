@@ -5,7 +5,13 @@ import dynamic from 'next/dynamic'
 import { X, Keyboard, Eye } from 'lucide-react'
 import { useAppStore } from '@/store/app-store'
 import { useEditorStore, type PanelId } from '@/store/editor-store'
-import { readPastedElements, capturePastedImage, fileFromClipboard } from '@/lib/clipboard/system-clipboard'
+import {
+  readPastedElements,
+  capturePastedImage,
+  fileFromClipboard,
+  parseEnvelopeTimestamp,
+  CANVIX_MIME,
+} from '@/lib/clipboard/system-clipboard'
 import { TopBar } from './TopBar'
 import { LeftRail } from './LeftRail'
 import { ContextToolbar } from './PropertiesBar'
@@ -88,6 +94,33 @@ const SHORTCUTS: [string, string][] = [
   ['Escape', 'Deselect / close'],
   ['Ctrl + mouse wheel', 'Zoom at cursor'],
 ]
+
+// ── v0.36.3 (issue #158): single-owner paste state (module scope) ──
+// The native `paste` event owns Ctrl+V; this fallback covers the rare
+// context where the browser never fires one (some embedded webviews):
+// the keydown schedules an internal-clipboard paste that CANCELS the
+// moment a real onPaste runs — double-pasting is structurally impossible.
+let pasteFallbackTimer: ReturnType<typeof setTimeout> | null = null
+let nativePasteHandledAt = 0
+const PASTE_FALLBACK_MS = 350
+
+function cancelPasteFallback(): void {
+  if (pasteFallbackTimer !== null) {
+    clearTimeout(pasteFallbackTimer)
+    pasteFallbackTimer = null
+  }
+}
+
+function schedulePasteFallback(state: { pasteClipboard: () => void; hasInternalClipboard: () => boolean }): void {
+  cancelPasteFallback()
+  pasteFallbackTimer = setTimeout(() => {
+    pasteFallbackTimer = null
+    // a native paste handled this keystroke already → do nothing
+    if (Date.now() - nativePasteHandledAt < 1000) return
+    if (state.hasInternalClipboard()) state.pasteClipboard()
+  }, PASTE_FALLBACK_MS)
+}
+
 
 export default function Editor() {
   const pendingDesign = useAppStore((s) => s.pendingDesign)
@@ -347,17 +380,36 @@ export default function Editor() {
         state.duplicateSelection()
         return
       }
+      // v0.36.3 (issue #158): the native clipboard events own copy/cut/
+      // paste. preventDefault() here stops the BROWSER's default action;
+      // the copySelection() mirror (async, best-effort) is ours. Without
+      // this the native copy could race the async system-clipboard mirror.
       if (mod && e.key.toLowerCase() === 'c') {
+        e.preventDefault()
         state.copySelection()
         return
       }
       if (mod && e.key.toLowerCase() === 'x') {
+        e.preventDefault()
         state.copySelection()
         state.deleteSelection()
         return
       }
+      // v0.36.3 (issue #158): Ctrl+V must paste EXACTLY ONCE. The old
+      // bug: the keydown pasted from the internal clipboard AND the
+      // browser's native paste event pasted again (envelope or internal
+      // fallback) — two inserts per keystroke, sometimes a stale copy.
+      // Now the keydown NEVER pastes and never preventDefaults either —
+      // preventDefault() on this keydown would suppress the native paste
+      // event itself (Chromium fires it only when the default proceeds).
+      // The native onPaste handler below is the PRIMARY owner. As a
+      // safety net for contexts where no native paste ever arrives
+      // (focused non-editable DOM, some embedded webviews), the keydown
+      // schedules a deferred internal-clipboard paste that CANCELS the
+      // moment onPaste handles a real event — dedupe via a timestamp.
       if (mod && e.key.toLowerCase() === 'v') {
-        state.pasteClipboard()
+        if (state.readOnly) return
+        schedulePasteFallback(state)
         return
       }
       if (mod && e.key.toLowerCase() === 'g') {
@@ -422,6 +474,10 @@ export default function Editor() {
   //      Firefox writes) → sanitized elements — cross-tab copy
   //   3. otherwise the internal clipboard (same-tab latency path)
   // Read-only designs never paste; typing surfaces keep their default.
+  // v0.36.3 (issue #158): the native paste event is the PRIMARY owner
+  // of Ctrl+V; the keydown schedules a deferred internal-clipboard
+  // fallback that a real onPaste cancels (exactly-once pasting).
+  useEffect(() => () => cancelPasteFallback(), [])
   useEffect(() => {
     const isTyping = () => {
       const el = document.activeElement
@@ -435,6 +491,10 @@ export default function Editor() {
       if (state.readOnly) return
       const dt = e.clipboardData
       if (!dt) return
+      // a real native paste is handling the keystroke — cancel the
+      // keydown-scheduled fallback (issue #158: exactly-once)
+      nativePasteHandledAt = Date.now()
+      cancelPasteFallback()
 
       // read EVERYTHING synchronously — the DataTransfer is neutered
       // the moment this handler returns (async continuations see '');
@@ -458,13 +518,28 @@ export default function Editor() {
         })()
         return
       }
-      // 2. Canvix envelope (cross-tab / cross-window copy)
+      // 2. Canvix envelope (cross-tab / cross-window copy) — but only
+      //    when it is at least as FRESH as the internal clipboard.
+      //    v0.36.3 (issue #158): the system mirror is async, so right
+      //    after a Ctrl+C the envelope can still be the PREVIOUS copy.
+      //    Both carry copy timestamps now; the fresher one wins, which
+      //    is what "paste what I just copied" has to mean.
       if (els.length) {
-        e.preventDefault()
-        state.pasteElements(els)
-        return
+        const envelopeCopiedAt = Math.max(
+          parseEnvelopeTimestamp(dt.getData(CANVIX_MIME)),
+          parseEnvelopeTimestamp(dt.getData('text/plain')),
+        )
+        const internalCopiedAt = state.getClipboardCopiedAt()
+        const internalIsNewer = state.hasInternalClipboard() && internalCopiedAt > envelopeCopiedAt
+        if (!internalIsNewer) {
+          e.preventDefault()
+          state.pasteElements(els)
+          return
+        }
+        // fall through to the internal (fresher) copy below
       }
-      // 3. internal clipboard — the same-tab fast path
+      // 3. internal clipboard — the same-tab fast path, and (per above)
+      //    the fresher copy when the system envelope lags behind it
       if (state.hasInternalClipboard()) {
         e.preventDefault()
         state.pasteClipboard()

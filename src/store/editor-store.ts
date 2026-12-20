@@ -48,6 +48,11 @@ interface HistoryEntry {
 
 // module-level clipboard (not reactive)
 let clipboard: AnyElement[] = []
+// v0.36.3 (issue #158): when the internal clipboard was last written —
+// the paste path compares this against the system envelope's timestamp
+// and pastes the FRESHER copy (the system mirror is async, so the
+// envelope can lag one copy behind right after a Ctrl+C).
+let clipboardCopiedAt = 0
 
 // ── v0.10 offline merge: stamping choke points ────────────────
 // Local mutations that create/modify/delete elements stamp the change with
@@ -198,6 +203,8 @@ interface EditorState {
   pasteClipboard: () => void
   pasteElements: (elements: AnyElement[]) => void
   hasInternalClipboard: () => boolean
+  /** v0.36.3 (issue #158): when the internal clipboard was written (ms, 0 = never) */
+  getClipboardCopiedAt: () => number
   moveLayer: (id: string, dir: 'up' | 'down' | 'front' | 'back') => void
   reorderLayer: (dragId: string, targetIndex: number) => void
   setLock: (ids: string[], locked: boolean) => void
@@ -619,6 +626,9 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   copySelection: () => {
     const { selectedIds, pages, currentPage } = get()
     clipboard = clone(pages[currentPage].elements.filter((e) => selectedIds.includes(e.id)))
+    // v0.36.3 (issue #158): remember WHEN this copy happened — the paste
+    // path prefers the fresher of internal vs system clipboard.
+    clipboardCopiedAt = clipboard.length ? Date.now() : 0
     // v0.14 (D2): mirror to the SYSTEM clipboard (custom MIME + text
     // fallback) so another tab — or another Canvix window — can paste.
     // Best-effort: no permissions → internal clipboard still works.
@@ -633,6 +643,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const { selectedIds, pages, currentPage } = get()
     if (!selectedIds.length) return
     clipboard = clone(pages[currentPage].elements.filter((e) => selectedIds.includes(e.id)))
+    clipboardCopiedAt = Date.now()
     // v0.14 (D2): cut mirrors to the system clipboard too
     if (typeof navigator !== 'undefined') {
       void import('@/lib/clipboard/system-clipboard').then((m) =>
@@ -666,6 +677,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   // The paste handler prefers system-clipboard content; this decides
   // the internal fallback.
   hasInternalClipboard: () => clipboard.length > 0,
+
+  // v0.36.3 (issue #158): WHEN the internal clipboard was last written
+  // (epoch ms, 0 when never). The paste handler compares this against
+  // the system envelope's own copy timestamp and pastes the fresher
+  // copy — the async system mirror can lag one copy behind right
+  // after a Ctrl+C, which is exactly how the "stale element" variant
+  // of the bug happened.
+  getClipboardCopiedAt: () => clipboardCopiedAt,
 
   moveLayer: (id, dir) => {
     get().pushHistory()

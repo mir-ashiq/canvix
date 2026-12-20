@@ -101,10 +101,11 @@ function row(over: Partial<{ bytes: Buffer; mime: string; ownerId: string | null
 // ── init: the exact allowlist ─────────────────────────────────
 
 describe('POST /api/media — init (CWE-79 fix)', () => {
-  it('rejects the report payload: image/svg+xml never enters the store', async () => {
+  it('accepts image/svg+xml (v0.36.3, #159 — sanitizer-gated downstream)', async () => {
+    queryRaw.mockResolvedValue([{ used: 0 }])
     const res = await POST(postInit('image/svg+xml'))
-    expect(res.status).toBe(415)
-    expect(mediaCreate).not.toHaveBeenCalled()
+    expect(res.status).toBe(201)
+    expect(mediaCreate).toHaveBeenCalled()
   })
 
   it('rejects html/xhtml/xml and unknown image/* shapes the old prefix check let through', async () => {
@@ -168,7 +169,7 @@ describe('PUT /api/media/[id] — finalize (CWE-79 fix)', () => {
     expect(mediaDelete).not.toHaveBeenCalled()
   })
 
-  it('rejects a legacy-shaped row (mime image/svg+xml) even from its owner', async () => {
+  it('rejects hostile SVG bytes at finalize — the sanitizer gate (v0.36.3, #159)', async () => {
     queryRaw
       .mockResolvedValueOnce([{ len: SVG_POC.length }])
       .mockResolvedValueOnce([row({ bytes: SVG_POC, mime: 'image/svg+xml' })])
@@ -176,6 +177,23 @@ describe('PUT /api/media/[id] — finalize (CWE-79 fix)', () => {
       { params: Promise.resolve({ id: 'm-new' }) })
     expect(res.status).toBe(415)
     expect(mediaUpdate).not.toHaveBeenCalled()
+    expect(mediaDelete).not.toHaveBeenCalled()
+  })
+
+  it('finalizes a CLEAN svg upload (v0.36.3, #159) — sanitizer passes, row completes', async () => {
+    const CLEAN = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>',
+    )
+    queryRaw
+      .mockResolvedValueOnce([{ len: CLEAN.length }])
+      .mockResolvedValueOnce([row({ bytes: CLEAN, mime: 'image/svg+xml' })])
+    // hash lookup for dedupe returns nothing
+    queryRaw.mockResolvedValueOnce([])
+    mediaUpdate.mockResolvedValueOnce({})
+    const res = await PUT(putFinalize('m-clean', CLEAN.length, `canvix_anon=${ANON}`),
+      { params: Promise.resolve({ id: 'm-clean' }) })
+    expect(res.status).toBeLessThan(300)
+    expect(mediaUpdate).toHaveBeenCalled()
   })
 
   it('404s a non-owner before reading bytes or hashing', async () => {
@@ -205,7 +223,7 @@ describe('PUT /api/media/[id] — finalize (CWE-79 fix)', () => {
 // ── GET: the response hardening ───────────────────────────────
 
 describe('GET /api/media/[id] — stream hardening (CWE-79 fix)', () => {
-  it('serves the stored SVG row (the report end state) as an inert download', async () => {
+  it('serves a HOSTILE stored SVG row (the report end state) as an inert download', async () => {
     queryRaw.mockResolvedValue([{ bytes: SVG_POC, mime: 'image/svg+xml' }])
     const res = await GET(getMedia('m-evil'), { params: Promise.resolve({ id: 'm-evil' }) })
     expect(res.status).toBe(200)
@@ -250,5 +268,27 @@ describe('GET /api/media/[id] — stream hardening (CWE-79 fix)', () => {
     expect(res.headers.get('content-type')).toBe('application/octet-stream')
     expect(res.headers.get('content-disposition')).toBe('attachment')
     expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+  })
+})
+
+// ── v0.36.3 (#159): clean SVG rows stream inline under the sandbox CSP ──
+describe('GET /api/media/[id] — sanitized SVG rows (issue #159)', () => {
+  const CLEAN = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>',
+  )
+  it('streams a sanitizer-passing SVG row inline as image/svg+xml with the sandbox CSP', async () => {
+    queryRaw.mockResolvedValue([{ bytes: CLEAN, mime: 'image/svg+xml' }])
+    const res = await GET(getMedia('m-svg'), { params: Promise.resolve({ id: 'm-svg' }) })
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('image/svg+xml')
+    expect(res.headers.get('content-disposition')).toBeNull()
+    expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff')
+  })
+  it('still downgrades a hostile SVG row to the opaque download', async () => {
+    queryRaw.mockResolvedValue([{ bytes: SVG_POC, mime: 'image/svg+xml' }])
+    const res = await GET(getMedia('m-evil2'), { params: Promise.resolve({ id: 'm-evil2' }) })
+    expect(res.headers.get('content-type')).toBe('application/octet-stream')
+    expect(res.headers.get('content-disposition')).toBe('attachment')
   })
 })

@@ -36,13 +36,28 @@ const MAX_FILED_KEYS = 80
 interface Envelope {
   app: 'canvix'
   v: 1
+  /** v0.36.3 (issue #158): copy timestamp — a paste may prefer the
+   * internal clipboard when it is FRESHER than the envelope, so the
+   * async system-clipboard mirror can never resurrect a stale copy. */
+  t?: number
   elements: unknown[]
 }
 
 /** The JSON envelope written to the OS clipboard. */
 export function serializeEnvelope(elements: AnyElement[]): string {
-  const env: Envelope = { app: 'canvix', v: 1, elements }
+  const env: Envelope = { app: 'canvix', v: 1, t: Date.now(), elements }
   return JSON.stringify(env)
+}
+
+/** Parse the envelope's copy timestamp — 0 when absent/corrupt (old
+ * envelopes from before v0.36.3 carry none; they read as "old"). */
+export function parseEnvelopeTimestamp(text: string): number {
+  try {
+    const env = JSON.parse(text) as Partial<Envelope>
+    return typeof env?.t === 'number' && Number.isFinite(env.t) ? env.t : 0
+  } catch {
+    return 0
+  }
 }
 
 /** deep-sanitize one pasted value; returns null when it must be dropped */

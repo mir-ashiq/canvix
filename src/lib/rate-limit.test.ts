@@ -135,3 +135,45 @@ describe('SSE connection cap', () => {
     expect(acquireStreamSlot(ip)).toBe(true)
   })
 })
+
+// ── v0.36.3 (issue #159, JrekCO): the icon thumbnail bucket ─────────
+describe('icons:thumb — one 60-thumbnail search never starves the icons:search budget (issue #159)', () => {
+  const r = req({ 'x-forwarded-for': '203.0.113.44' })
+
+  it('a full 60-thumbnail search fits inside the thumb bucket alone', () => {
+    for (let i = 0; i < 60; i++) {
+      expect(checkRateLimit(r, 'icons:thumb')).toEqual({ ok: true, retryAfterSec: 0 })
+    }
+    // and the search budget is untouched by those 60 thumbnails
+    for (let i = 0; i < RATE_LIMITS['icons:search'].max; i++) {
+      expect(checkRateLimit(r, 'icons:search')).toEqual({ ok: true, retryAfterSec: 0 })
+    }
+  })
+
+  it('thumb is a separate budget: exhausting search leaves thumbs green', () => {
+    for (let i = 0; i < RATE_LIMITS['icons:search'].max; i++) {
+      checkRateLimit(r, 'icons:search')
+    }
+    expect(checkRateLimit(r, 'icons:search').ok).toBe(false)
+    // thumbnails keep flowing — the reported failure mode
+    expect(checkRateLimit(r, 'icons:thumb').ok).toBe(true)
+  })
+
+  it('thumb itself caps at 300/min (runaway scrape guard, not a human)', () => {
+    for (let i = 0; i < RATE_LIMITS['icons:thumb'].max; i++) {
+      checkRateLimit(r, 'icons:thumb')
+    }
+    expect(checkRateLimit(r, 'icons:thumb').ok).toBe(false)
+    // the retry-after is the window, not something absurd
+    const blocked = checkRateLimit(r, 'icons:thumb')
+    if (!blocked.ok) expect(blocked.retryAfterSec).toBeLessThanOrEqual(60)
+  })
+
+  it('a thumb 429 reports the standard shaped response', () => {
+    for (let i = 0; i < RATE_LIMITS['icons:thumb'].max; i++) checkRateLimit(r, 'icons:thumb')
+    const res = checkRateLimit(r, 'icons:thumb')
+    expect(res.ok).toBe(false)
+    const http = rateLimitResponse(res as { ok: false; retryAfterSec: number })
+    expect(http.status).toBe(429)
+  })
+})

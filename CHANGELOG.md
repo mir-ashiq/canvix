@@ -3,6 +3,53 @@
 All notable changes to Canvix will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0).
 
+### Release — v0.36.3: pasting pastes once, icon search stops rate-limiting itself, SVG uploads mean it (issues #158 + #159)
+
+Three fixes reported by **@JrekCO** in one day — thank you for the
+source-accurate writeups; every diagnosis landed as written.
+
+**Ctrl+V pastes exactly once (#158).** The keydown handler pasted
+from the internal clipboard AND let the browser fire its native
+paste event, so one keystroke inserted two copies — and when the
+async system-clipboard mirror lagged a copy behind, the second paste
+could resurrect the *previous* element. The native `paste` event is
+now the single owner of Ctrl+V (the keydown schedules a 350 ms
+internal-clipboard fallback that any real native paste cancels —
+cover for contexts that never fire one, structurally unable to
+double-paste). Envelopes carry a copy timestamp, and the paste path
+takes the FRESHER of internal vs system clipboard — the stale-copy
+variant is gone. Ctrl+C/X now `preventDefault()` so the native copy
+can't race the async mirror either. 2 new e2e regression tests
+(paste-exactly-once; copy A then B, paste yields B only, zero stale
+A) + 5 envelope-timestamp unit tests.
+
+**Icon search stops rate-limiting itself (#159).** One search
+returns up to 60 thumbnails through a proxy budgeted at 30
+requests/minute — one search exhausted the whole minute. Thumbnails
+now ride their own `icons:thumb` bucket (300/min — a full search
+plus color-reloads plus repeats), while search keeps its tight 30/min.
+`CANVIX_ICONIFY_API_URL` lets self-hosters point the proxy at their
+own Iconify API (the official `iconify/api` Docker image) — plain
+http(s) origins only, anything else falls back to the public
+api.iconify.design. Documented in `.env.example`.
+
+**SVG uploads: the UI and the server now agree (#159).** Uploads
+advertised "PNG, JPG, SVG, GIF…" while the server answered 415 for
+SVG. SVG is now accepted — sanitizer-gated at every layer: init
+takes `image/svg+xml`, finalize runs the same battle-tested
+accept-or-reject sanitizer the plugin renderer output goes through
+(script, event handlers, external hrefs, entity-encoded javascript:
+all refused — never rewritten), and GET re-verifies the bytes on
+every response, streaming clean SVG inline as `image/svg+xml` under
+the sandbox CSP + nosniff headers. Hostile or legacy rows still
+downgrade to the opaque download, exactly as before. (The full
+per-account icon/component library with recoloring is the remaining
+slice — tracked as the follow-up.)
+
+Tests: 21 new (2 e2e + 5 envelope + 4 env-override + 4 rate-limit
+bucket + 6 svg gates across sniff/media-security); full wall tsc 0 ·
+eslint 0 · 2,006 unit tests / 143 files · production build clean.
+
 ### Release — v0.36.2: the BG remover works on first click for keyless self-hosters (issue #156)
 
 Reported by **@JrekCO** (issue #156): instances with no AI provider

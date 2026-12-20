@@ -82,3 +82,49 @@ describe('GET /api/icons (Iconify proxy, v0.17 Wave 2)', () => {
     expect((await GET(req('/api/icons?q=rocket'))).status).toBe(504)
   })
 })
+
+// ── v0.36.3 (issue #159, JrekCO): configurable base URL + thumb bucket ──
+describe('GET /api/icons — CANVIX_ICONIFY_API_URL (issue #159)', () => {
+  it('defaults to the public api.iconify.design', async () => {
+    fetchMock.mockResolvedValueOnce(new Response('<svg/>', { status: 200 }))
+    await GET(req('/api/icons?svg=mdi:home'))
+    expect(fetchMock.mock.calls[0][0]).toContain('https://api.iconify.design/mdi/home.svg')
+  })
+
+  it('routes search + svg through a self-hosted Iconify base URL', async () => {
+    process.env.CANVIX_ICONIFY_API_URL = 'https://icons.internal.example/'
+    // NOTE: route.ts resolves the env at module load; the resolver is
+    // re-imported fresh so the env change takes effect (vitest keeps
+    // module registry per file — re-import forces re-evaluation)
+    vi.resetModules()
+    const { GET: GET2 } = await import('./route')
+    fetchMock.mockResolvedValueOnce(new Response('<svg/>', { status: 200 }))
+    await GET2(req('/api/icons?svg=mdi:home'))
+    expect(fetchMock.mock.calls[0][0]).toContain('https://icons.internal.example/mdi/home.svg')
+    fetchMock.mockReset()
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ icons: ['mdi:rocket'] }), { status: 200 }))
+    await GET2(req('/api/icons?q=rocket'))
+    expect(fetchMock.mock.calls[0][0]).toContain('https://icons.internal.example/search?query=rocket&limit=60')
+    delete process.env.CANVIX_ICONIFY_API_URL
+  })
+
+  it('refuses non-http(s) overrides (javascript: etc.) — falls back to the public API', async () => {
+    process.env.CANVIX_ICONIFY_API_URL = 'javascript:alert(1)'
+    vi.resetModules()
+    const { GET: GET3 } = await import('./route')
+    fetchMock.mockResolvedValueOnce(new Response('<svg/>', { status: 200 }))
+    await GET3(req('/api/icons?svg=mdi:home'))
+    expect(fetchMock.mock.calls[0][0]).toContain('https://api.iconify.design/mdi/home.svg')
+    delete process.env.CANVIX_ICONIFY_API_URL
+  })
+
+  it('strips trailing slashes from the override', async () => {
+    process.env.CANVIX_ICONIFY_API_URL = 'https://icons.internal.example///'
+    vi.resetModules()
+    const { GET: GET4 } = await import('./route')
+    fetchMock.mockResolvedValueOnce(new Response('<svg/>', { status: 200 }))
+    await GET4(req('/api/icons?svg=mdi:home'))
+    expect(fetchMock.mock.calls[0][0]).toContain('https://icons.internal.example/mdi/home.svg')
+    delete process.env.CANVIX_ICONIFY_API_URL
+  })
+})

@@ -209,9 +209,13 @@ During import (or later under **Settings → Environment Variables**), add:
 The row above is for **Production only** — do not scope it to Preview or
 Development. **Preview** environments get their own isolated database
 (the preview guidance below). **Development** (the Vercel CLI's local
-`vercel dev` flow, if you use it) can simply reuse your local `.env`
-from § 4 — the same direct connection string you exported for setup.
-Nothing else to configure in the table for either.
+`vercel dev` flow, if you use it) needs its own URL too: § 4's direct
+string is what initialized the **production** database — pointing
+`vercel dev` at it means development writes hit production data.
+Instead, create a development Neon branch (§ 5's disposable-branch tip),
+put its direct URL in your local `.env`, `export DATABASE_URL` to match,
+and keep production untouched. Nothing extra to configure in the table
+for either environment.
 
 The pooled URL is the right default for Vercel: every serverless function
 invocation is its own short-lived client, and Neon's pooler multiplexes them

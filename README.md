@@ -508,8 +508,9 @@ cd canvix
 npm install            # or: bun install
 
 # set up the database (get a connection string first — see below)
-cp .env.example .env   # then edit DATABASE_URL
-npm run db:setup       # migrations + 110 free templates, in one command
+cp .env.example .env   # then edit DATABASE_URL (for npm run dev)
+export DATABASE_URL='postgresql://…'   # db:setup reads the env var, not .env
+npm run db:setup       # migrations + the free template library, in one command
 
 npm run dev            # → http://localhost:3000
 ```
@@ -523,8 +524,10 @@ out of the box — Canvix auto-applies the right flags:
 | Transaction pooler *(recommended)* | `…pooler.supabase.com:6543/postgres` | IPv4-friendly; Canvix auto-adds `pgbouncer=true&connection_limit=1` |
 | Direct connection | `db.<ref>.supabase.co:5432/postgres` | IPv6-only on most plans — use it only if your host has an IPv6 route |
 
-Replace `[YOUR-PASSWORD]` with your database password, and you're done. If
-anything looks off later, open **`/api/health`** on your server — it checks
+Replace `[YOUR-PASSWORD]` with your database password, put the same URL in
+the `export` (as shown above — `db:setup` reads the environment, `.env` only
+covers `npm run dev`), and you're done. If anything looks off later, open
+**`/api/health`** on your server — it checks
 env → connectivity → migrations → seed and prints the exact fix.
 
 Production build:

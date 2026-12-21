@@ -109,6 +109,13 @@ Tips:
 - Quote the URL — `&` in the query string would otherwise split the command.
 - `.env` is gitignored; never commit it, never paste the real string into
   issues or screenshots.
+- **The exported variable wins.** While it stays exported in your shell,
+  the app reads `DATABASE_URL` from the process environment — editing
+  `.env` alone does not change which database you hit. To point
+  somewhere else (say, a restore-verification branch), `export
+  DATABASE_URL='<new url>'` again or `unset DATABASE_URL` first, then
+  re-run. After any switch, confirm the target in `/api/health`'s
+  `database.host` field before trusting a green check.
 - Both strings arrive as `?sslmode=require&channel_binding=require` —
   exactly as Neon prints them. Keep them: they are correct, and Canvix
   normalizes both for its driver layer (details in § 7 under *SSL*).
@@ -128,11 +135,18 @@ npm run db:setup
 One command, three steps (exactly what the script does, in order):
 
 1. `prisma generate` — makes sure the WASM client exists.
-2. `prisma migrate deploy` — applies all 18 shipped migrations. On a fresh
-   Neon database this creates every table. (If you ever point it at a
-   database that already has tables but no migration history — e.g. an old
-   `db push` setup — the script detects Prisma's P3005, baselines the initial
-   migration and re-runs; that is the documented adoption path.)
+2. `prisma migrate deploy` — applies all 18 shipped migrations. It is
+   forward-only, but note: **Prisma does not wrap a migration in a
+   transaction** (Prisma's documented behavior), so a migration that
+   fails partway through can leave partial changes applied — see
+   *Migrations* in § 7 for the recovery path. On a fresh Neon database
+   this creates every table. (If you point it at a database that already
+   has tables but no migration history — e.g. an old `db push` setup —
+   Prisma exits with P3005; the script recognizes that exit code and
+   baselines: `prisma migrate resolve --applied 0001_init` marks the
+   initial migration as applied without touching your data, then
+   `migrate deploy` runs again to apply only what is genuinely missing.
+   That is Prisma's documented adoption path.)
 3. `npx tsx prisma/seed.ts` — seeds the built-in template library. Idempotent
    upserts: safe to re-run any time, and it refreshes templates after
    upgrades. The script's completion message says "110 templates" — a
@@ -189,7 +203,10 @@ During import (or later under **Settings → Environment Variables**), add:
 
 | Variable | Value | Environments |
 |---|---|---|
-| `DATABASE_URL` | the **pooled** connection string (`…-pooler…aws.neon.tech…`) | Production, Preview, Development |
+| `DATABASE_URL` | the **pooled** connection string (`…-pooler…aws.neon.tech…`) | Production |
+
+Set the row above for **Production only**. Preview and Development are
+next (do not reuse the production URL for them).
 
 The pooled URL is the right default for Vercel: every serverless function
 invocation is its own short-lived client, and Neon's pooler multiplexes them
@@ -291,11 +308,26 @@ protection, no interference. Keep Neon's strings as-is; Canvix's
 normalization keeps the parts that matter working.
 
 **Migrations:** `migrate deploy` is forward-only — it never runs a
-down-migration, and each migration is wrapped in its own transaction, so
-a failure rolls back that migration cleanly and leaves earlier ones
-applied. Never run `prisma migrate reset` on a database with real
-content — it drops all data and replays every migration from zero (it is
-for development databases only).
+down-migration. **Prisma does not wrap migrations in a transaction**
+(official behavior; it also permits non-transactional statements like
+`CREATE INDEX CONCURRENTLY`), so a migration that dies partway through
+can leave partial DDL applied. Recovery, per Prisma's own docs:
+
+1. `npx prisma migrate status` — shows which migration failed and how
+   the `_prisma_migrations` table records it.
+2. Fix the underlying cause (network, credentials, the SQL itself).
+   If the failed migration left partial changes, revert them by hand
+   first.
+3. Tell Prisma how to record the failed migration:
+   `npx prisma migrate resolve --rolled-back <name>` if you reverted it
+   (so it re-runs later), or `--applied <name>` only if the schema ended
+   up correct (the changes were actually applied). `resolve` accepts
+   only failed migrations.
+4. Re-run `npm run db:setup` to continue from where it stopped.
+
+Never run `prisma migrate reset` on a database with real content — it
+drops all data and replays every migration from zero (it is for
+development databases only).
 
 ## 8. Canvix's Prisma 6 architecture (why this guide is not Neon's Prisma 7 guide)
 
@@ -332,23 +364,36 @@ Canvix's general backup guide is
 `pg_restore` commands there work against Neon unchanged. Neon specifics:
 
 ```bash
-# dump (direct connection — pg_dump wants a session, not the pooler)
-pg_dump "$DATABASE_URL" -Fc -f canvix-backup-$(date +%Y%m%d).dump
+# one filename for the whole drill (set once, used by every command)
+DUMP="canvix-backup-$(date +%Y%m%d).dump"
 
-# restore into a fresh database (e.g. a Neon branch — see below)
-pg_restore --list canvix-backup-20261221.dump | head   # inspect first
-pg_restore -d "$NEW_DATABASE_URL" --no-owner canvix-backup-20261221.dump
+# dump (direct connection — pg_dump wants a session, not the pooler)
+pg_dump "$DATABASE_URL" -Fc -f "$DUMP"
+
+# inspect before restoring (and check the restore's exit status after)
+pg_restore --list "$DUMP" | head
 ```
 
 - Use the **direct** string for both commands — `pg_dump` needs
   session-level access the pooler does not provide (same reason as
   migrations).
-- **Restore into an empty database.** `pg_restore` does not merge into
-  existing objects: restoring over a database that already has the
-  schema produces duplicate-object errors partway through. Create a fresh
-  empty database (or a fresh Neon branch — the branch's initial state is
-  empty) and restore into that. The drill below already assumes this;
-  `--no-owner` avoids role-mismatch failures between hosts.
+- **Restore into an empty database — and an empty one.** `pg_restore`
+  does not merge into existing objects: restoring into a database that
+  already has the schema produces duplicate-object errors partway
+  through, and because `pg_restore` continues after errors by default,
+  you can end up with a partly restored database that still looks
+  alive. Create the target database empty before restoring into it:
+  ```bash
+  # create an empty database to restore into (direct connection)
+  createdb "$NEW_DATABASE_URL"
+  # then restore — and check the exit status, not just the output
+  pg_restore -d "$NEW_DATABASE_URL" --no-owner "$DUMP"     && echo "restore OK" || echo "restore FAILED — inspect $DUMP targets"
+  ```
+  `--no-owner` avoids role-mismatch failures between hosts. **Do not
+  restore into a freshly created Neon *branch* expecting it to be
+  empty** — a branch starts as a copy-on-write clone of its parent
+  *including all existing data*, so it is not a valid empty restore
+  target; an empty database *created inside* a branch works fine.
 - Neon additionally offers **point-in-time restore** via branches (on the
   Free plan the restore history window is 6 hours with history capped at
   1 GB; paid plans extend it — see Neon's
@@ -356,9 +401,13 @@ pg_restore -d "$NEW_DATABASE_URL" --no-owner canvix-backup-20261221.dump
   and [plans page](https://neon.com/pricing)) and **database branching**:
   a branch is a copy-on-write clone of your database in seconds —
   `neon branches create` in the Neon CLI or **Branches** in the Console.
-  Restoring "to a new branch and verifying before switching" is the safest
-  recovery drill: branch → `pg_restore` into it → point a local instance at
-  the branch's connection string → `/api/health` → only then decide.
+  The safe recovery drill is "restore to a new branch *and an empty
+  database in it*, verify, then decide": branch → create an empty
+  database in it → `pg_restore` into that (see the exit-status check
+  above) → point a local instance at that database's connection string
+  → `/api/health` → only then decide. Branch creation itself (from a
+  past state) is already Neon's point-in-time-restore mechanism — no
+  `pg_restore` needed for that path.
 - Verify a restore the Canvix way: row counts + `pg_restore --list`
   inspection (the BACKUP-AND-RESTORE.md drill), then `/api/health` green
   against the restored database.

@@ -120,8 +120,10 @@ Tips:
   exactly as Neon prints them. Keep them: they are correct, and Canvix
   normalizes both for its driver layer (details in § 7 under *SSL*).
   Short version: `sslmode=require` is what gets you encrypted
-  connections; `channel_binding` adds MITM hardening for libpq-based
-  clients (`psql`, `pg_dump`) and is inert for Canvix's Node driver.
+  connections; `channel_binding` demands extra MITM hardening for
+  libpq-based clients (`psql`, `pg_dump`). Canvix's Node driver does
+  not honor the parameter, but its TLS connections already use SCRAM
+  channel binding natively — see § 7 under *SSL*.
 
 ## 5. Migrate, seed, run
 
@@ -142,11 +144,24 @@ One command, three steps (exactly what the script does, in order):
    *Migrations* in § 7 for the recovery path. On a fresh Neon database
    this creates every table. (If you point it at a database that already
    has tables but no migration history — e.g. an old `db push` setup —
-   Prisma exits with P3005; the script recognizes that exit code and
-   baselines: `prisma migrate resolve --applied 0001_init` marks the
-   initial migration as applied without touching your data, then
-   `migrate deploy` runs again to apply only what is genuinely missing.
-   That is Prisma's documented adoption path.)
+   Prisma exits with P3005. The script's recovery is exit-code-based,
+   not P3005-specific — a `migrate deploy` failure exiting 5 or 1
+   triggers it — and it **baselines by assumption**:
+   `prisma migrate resolve --applied 0001_init` marks the initial
+   migration as applied without checking that your existing schema
+   actually matches `0001_init`, then `migrate deploy` runs again to
+   apply only what is genuinely missing.
+   **Before you let it baseline a database you did not watch being
+   created: verify the schema.** Baselining is only safe when
+   `0001_init`'s tables genuinely exist as written — i.e. the database
+   is a known pre-migration Canvix schema (the documented adoption
+   path). Point the catch at a partial or foreign schema (a half-built
+   experiment, a different app's tables) and it will happily mark
+   `0001_init` applied, then fail later — leaving the database marked
+   migrated but structurally wrong. For any unverified database, the
+   safe route is manual: inspect the schema yourself, then run
+   `prisma migrate resolve` deliberately — or start from a fresh empty
+   database and let `migrate deploy` build everything.)
 3. `npx tsx prisma/seed.ts` — seeds the built-in template library. Idempotent
    upserts: safe to re-run any time, and it refreshes templates after
    upgrades. The script's completion message says "110 templates" — a
@@ -290,7 +305,7 @@ to confirm writes work — health is read-only by design.
 | `P1001: Can't reach database server` | Typo'd host, or the branch was deleted/suspended in a way that dropped the endpoint | Re-copy the Connect string; verify the endpoint exists in the Neon Console |
 | `Authentication failed` / `28000` | Wrong password, or user mismatch between the two strings | Re-copy both strings from the same Connect modal; the user is per-project |
 | Templates count is 0 on `/api/health` | Migrations ran but the seed did not | `npm run db:seed` (idempotent) |
-| First request after idle takes ~500 ms + a few seconds | **Neon autosuspend cold start** — the compute scales to zero between bursts and restarts on first connection | Expected on the free tier; Canvix's pool tuning (10 s connect timeout, 30 s idle recycle) is built for it. Production keeps compute always-on if you want |
+| First request after idle takes seconds | **Neon autosuspend cold start** — the compute scales to zero between bursts and restarts on first connection | Expected on the free tier; Canvix's pool tuning (10 s connect timeout, 30 s idle recycle) is built for it. Production keeps compute always-on if you want |
 | Local dev fine, Vercel 500s on DB | Deployed app is using the direct (IPv4-terminated) string or a stale env var | Re-check the Production `DATABASE_URL` is the pooled string; redeploy |
 | Health says `kind: "remote"` not `"neon"` | Host does not end in `.neon.tech` (older endpoint, custom domain, or a different host entirely) | Harmless classification difference; the URL still works — but double-check you are pointing where you intend |
 
@@ -317,15 +332,24 @@ Canvix deployment is built on. A user-pinned `sslmode=verify-full` or
 `verify-ca` passes through untouched if you want strict verification
 (prepare a CA bundle accordingly).
 
-`channel_binding=require` — also in Neon's strings — is a libpq feature
-(TLS channel binding, RFC 5929) that guards against MITM on the
-certificate exchange. node-postgres passes the parameter through its
-parser into the config object but **does not implement channel binding**
-(the installed `pg` 8.x ignores it entirely — verified by connecting
-with `channel_binding=require` set and watching the handshake proceed
-normally). So the parameter is inert for Canvix's driver: no added
-protection, no interference. Keep Neon's strings as-is; Canvix's
-normalization keeps the parts that matter working.
+`channel_binding=require` — also in Neon's strings — is a libpq
+parameter (RFC 5929) that demands TLS channel binding. Split the
+parameter from the protection:
+
+- **The protection exists in Canvix's driver.** node-postgres implements
+  SCRAM channel binding natively: on a TLS connection its SASL layer
+  prefers `SCRAM-SHA-256-PLUS` with `tls-server-end-point` binding
+  (verifiable in `pg`'s `lib/crypto/sasl.js`), which ties the
+  authentication exchange to the server certificate.
+- **The URL parameter is what node-postgres does not honor.**
+  `pg-connection-string` parses it into the config object, but
+  node-postgres's SCRAM implementation never reads it — there is no
+  "refuse to connect if binding is unavailable" check like libpq's.
+  On Neon's TLS connections you get `SCRAM-SHA-256-PLUS` anyway, so the
+  parameter demands nothing you weren't already getting.
+
+Net effect for Canvix: the parameter is redundant, not load-bearing —
+keep Neon's strings as they are; removing it changes nothing.
 
 **Migrations:** `migrate deploy` is forward-only — it never runs a
 down-migration. **Prisma does not wrap migrations in a transaction**
@@ -404,11 +428,19 @@ pg_restore --list "$DUMP" | head
   you can end up with a partly restored database that still looks
   alive. Create the target database empty before restoring into it:
   ```bash
-  # create an empty database to restore into (direct connection)
-  createdb "$NEW_DATABASE_URL"
-  # then restore — and check the exit status, not just the output
-  pg_restore -d "$NEW_DATABASE_URL" --no-owner "$DUMP"     && echo "restore OK" || echo "restore FAILED — inspect $DUMP targets"
+  # create an empty database to restore into (direct connection).
+  # createdb does not take a URL — pass host/port/user options and a name
+  # (PostgreSQL's documented syntax; same shape as docs/BACKUP-AND-RESTORE.md)
+  createdb -h <host> -p 5432 -U <user> canvix_restore
+
+  # then restore — passing the full URL — and check the exit status
+  pg_restore -d "$NEW_DATABASE_URL" --no-owner "$DUMP" \
+    && echo "restore OK" || echo "restore FAILED — inspect $DUMP"
   ```
+  On Neon, the Console path is often easier: your project → **Databases**
+  → **Create database** (or create a branch first, then a database in
+  it). Whichever route you take, verify the target is empty before the
+  restore.
   `--no-owner` avoids role-mismatch failures between hosts. **Do not
   restore into a freshly created Neon *branch* expecting it to be
   empty** — a branch starts as a copy-on-write clone of its parent

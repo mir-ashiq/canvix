@@ -5,10 +5,11 @@ billing, autoscaling, database branching and a generous free tier. This guide
 covers a local setup end-to-end and a Vercel deployment, using the exact
 commands shipped in this repository.
 
-> **Prefer video-free, copy-paste speed?** The short version: create a Neon
-> project, `export DATABASE_URL` with the **direct** connection string,
-> `npm run db:setup`, `npm run dev`. The rest of this page is the same steps
-> with the reasoning, verification and troubleshooting attached.
+> **Prefer copy-paste speed?** The short version: create a Neon project,
+> clone and `npm install`, `export DATABASE_URL` with the **direct**
+> connection string, `npm run db:setup`, `npm run dev`. The rest of this
+> page is the same steps with the reasoning, verification and
+> troubleshooting attached.
 
 ---
 
@@ -26,10 +27,10 @@ from your app to the database is dominated by that choice:
 - Running Canvix locally? Any region near you works.
 - Deploying to Vercel? Vercel's default region is Washington, D.C.
   (`iad1`) — choose a Neon region that matches, e.g. `aws-us-east-1`,
-  or change your Vercel function region to match your Neon region. Same
-  region ≈ ~1 ms round trips; cross-region adds 30–100 ms to every query.
-- Both are on the table, and Neon's autosuspend means you never pay for
-  an idle region mismatch — but you *feel* it on every request.
+  or change your Vercel function region to match your Neon region.
+  Co-locating app and database avoids paying cross-region round-trip
+  latency on every query; Neon's own deployment guide recommends the
+  same for Vercel-hosted apps.
 
 ## 2. Get your connection strings
 
@@ -55,9 +56,9 @@ postgresql://<user>:<password>@<host>/<dbname>?sslmode=require&channel_binding=r
 The password is the one shown in the Connect modal (or the one you set at
 project creation). TLS (`sslmode=require`) is mandatory on Neon.
 
-> **Which string where?** The task rule for Canvix: **use the direct
-> connection for `db:setup` (migration + seed) and initial verification**.
-> The pooled URL is documented for runtime deployment (§ 6) — swap it in
+> **Which string where?** The rule of thumb: **use the direct connection
+> for `db:setup` (migration + seed) and initial verification**. The pooled
+> URL is the better runtime default for deployed apps (§ 6) — swap it in
 > once your setup is verified working.
 
 ## 3. Clone and install Canvix
@@ -108,13 +109,17 @@ Tips:
 - Quote the URL — `&` in the query string would otherwise split the command.
 - `.env` is gitignored; never commit it, never paste the real string into
   issues or screenshots.
-- Both strings can carry `?sslmode=require&channel_binding=require` as Neon
-  prints them. `sslmode` is honored everywhere; `channel_binding` is a
-  Prisma-engine parameter that Canvix's pg driver layer silently ignores
-  (`src/lib/db-url.ts` strips Prisma-only params for the driver) — keep it
-  or drop it, it does not change behavior either way.
+- Both strings arrive as `?sslmode=require&channel_binding=require` —
+  exactly as Neon prints them. Keep them: they are correct, and Canvix
+  normalizes both for its driver layer (details in § 7 under *SSL*).
+  Short version: `sslmode=require` is what gets you encrypted
+  connections; `channel_binding` adds MITM hardening for libpq-based
+  clients (`psql`, `pg_dump`) and is inert for Canvix's Node driver.
 
 ## 5. Migrate, seed, run
+
+Prerequisites done: repo cloned, `npm install` run (§ 3), and
+`DATABASE_URL` exported with the direct string (§ 4). Then:
 
 ```bash
 npm run db:setup
@@ -139,6 +144,17 @@ Then:
 ```bash
 npm run dev            # → http://localhost:3000
 ```
+
+**Developing against a disposable copy instead of your mainline
+database?** Create a Neon *branch* — a copy-on-write clone of your
+database that shares none of your data writes: Neon Console → your
+project → **Branches** → **Create branch** (or `neon branches create`
+in the Neon CLI). Point `DATABASE_URL` at the branch's direct
+connection string, run `npm run db:setup` against it, and your main
+database is never touched — schema experiments, seed refreshes, and
+anything else you would rather not rehearse on real data. Drop the
+branch when done (Console or `neon branches abandon`). The same
+pattern is the right one for Vercel *preview* deployments — see § 6.2.
 
 Open **http://localhost:3000/api/health**. It runs the whole stack in order —
 environment → connectivity → migrations → seed — and on success you get:
@@ -178,25 +194,40 @@ During import (or later under **Settings → Environment Variables**), add:
 The pooled URL is the right default for Vercel: every serverless function
 invocation is its own short-lived client, and Neon's pooler multiplexes them
 onto few real backends — the same reason Canvix caps each client at one
-connection. Deploy the pooled URL **after** you have verified your setup
-end-to-end with the direct string locally (§ 5) — that is the compatibility
-check this repo's maintainers ran before documenting it.
+connection. Verify your setup end-to-end with the direct string first
+(§ 5), then switch the deployed `DATABASE_URL` to the pooled string.
 
 Optional: `ZAI_BASE_URL` / `ZAI_API_KEY` for AI features (BYOK — the app is
 fully functional without them).
 
-**Note on the Neon Vercel integrations:** the Vercel Marketplace "Neon
-Postgres" (Vercel-Managed) and "Neon" (Neon-Managed) integrations both work —
-they set `DATABASE_URL` for you and create a database branch per *preview*
-deployment. The manual env-var path above is what this guide documents
-because it matches any CI/CD shape and keeps preview databases explicit. If
-you do use an integration, confirm the production `DATABASE_URL` it set
-before your first deploy.
+**Vercel preview deployments:** do not point previews at your production
+database — every preview PR deploy would be writing to real data. The
+clean options:
+
+- **Create a dedicated Neon branch for development/preview work** (same
+  copy-on-write clone as § 5's local-dev tip), set the **Preview**
+  environment's `DATABASE_URL` to its pooled string, run `npm run
+  db:setup` against it once from your machine, and drop the branch when
+  the work ships. Your mainline database stays untouched.
+- **The Neon Vercel integrations automate exactly this:** the Vercel
+  Marketplace "Neon Postgres" (Vercel-Managed) and "Neon"
+  (Neon-Managed) integrations both create a database branch per preview
+  deployment and set its `DATABASE_URL` automatically — with cleanup
+  when the Git branch goes away (Neon-Managed) or the deployment
+  retention expires (Vercel-Managed).
+
+The manual env-var path above is what this guide documents because it
+matches any CI/CD shape and keeps preview databases explicit; if you use
+an integration, confirm the production `DATABASE_URL` it set before your
+first deploy. Either way: production data and preview data live in
+different databases.
 
 ### 6.3 Initialize the database (once)
 
-The deployed app does not run migrations. From your machine, with the
-**direct** string exported (§ 4):
+The deployed app does not run migrations. From your machine — a **clone
+of the repository with `npm install` already run** (§ 3; `db:setup`
+needs the locally installed `prisma` CLI and generated client) — with
+the **direct** string exported (§ 4):
 
 ```bash
 export DATABASE_URL='postgresql://user:password@ep-cool-name.aws-us-east-1.aws.neon.tech/neondb?sslmode=require'
@@ -226,17 +257,45 @@ to confirm writes work — health is read-only by design.
 | Local dev fine, Vercel 500s on DB | Deployed app is using the direct (IPv4-terminated) string or a stale env var | Re-check the Production `DATABASE_URL` is the pooled string; redeploy |
 | Health says `kind: "remote"` not `"neon"` | Host does not end in `.neon.tech` (older endpoint, custom domain, or a different host entirely) | Harmless classification difference; the URL still works — but double-check you are pointing where you intend |
 
-**SSL:** every Neon connection is TLS; `sslmode=require` in the URL (Neon's
-strings already carry it) is all the configuration there is. If a client
-refuses the provider CA, Canvix's driver layer already maps `require` →
-`no-verify` (encrypt, don't pin the CA) for the pg driver — the behavior
-every Canvix deployment is built on. `sslmode=verify-full` passes through
-untouched if you want stricter.
+**SSL — encryption vs. certificate verification:** keep these two concepts
+apart:
 
-**Migrations:** `migrate deploy` is forward-only and transactional per
-migration; a failed migration leaves applied ones applied. Never run
-`prisma migrate reset` on a database with real content — it drops all data
-and replays from zero (it is for development databases only).
+- **Encryption** — every Neon connection is TLS, full stop. There is no
+  plaintext option; Neon rejects unencrypted connections.
+- **Certificate verification** — *who signed the server's certificate*.
+  libpq (psql, `pg_dump`) treats `sslmode=require` as "encrypt, don't
+  verify". node-postgres's parser (`pg-connection-string` ≤ 2.x) is
+  deliberately stricter: `require`, `prefer` and `verify-ca` are treated
+  as aliases of `verify-full`, i.e. encrypt **and** verify against the CA
+  chain. That fails against hosted poolers whose provider CAs are not in
+  the system trust store.
+
+What Canvix does about it (`src/lib/db-url.ts`, `driverConnectionString`):
+the URL is rewritten from `sslmode=require` to `sslmode=no-verify` for the
+`pg` driver — node-postgres's explicit "encrypt, do not verify"
+(`rejectUnauthorized: false`). In effect, Canvix restores the same
+guarantees libpq gives you: **the connection is encrypted, but the
+server certificate is not verified** — the documented behavior every
+Canvix deployment is built on. A user-pinned `sslmode=verify-full` or
+`verify-ca` passes through untouched if you want strict verification
+(prepare a CA bundle accordingly).
+
+`channel_binding=require` — also in Neon's strings — is a libpq feature
+(TLS channel binding, RFC 5929) that guards against MITM on the
+certificate exchange. node-postgres passes the parameter through its
+parser into the config object but **does not implement channel binding**
+(the installed `pg` 8.x ignores it entirely — verified by connecting
+with `channel_binding=require` set and watching the handshake proceed
+normally). So the parameter is inert for Canvix's driver: no added
+protection, no interference. Keep Neon's strings as-is; Canvix's
+normalization keeps the parts that matter working.
+
+**Migrations:** `migrate deploy` is forward-only — it never runs a
+down-migration, and each migration is wrapped in its own transaction, so
+a failure rolls back that migration cleanly and leaves earlier ones
+applied. Never run `prisma migrate reset` on a database with real
+content — it drops all data and replays every migration from zero (it is
+for development databases only).
 
 ## 8. Canvix's Prisma 6 architecture (why this guide is not Neon's Prisma 7 guide)
 
@@ -284,9 +343,18 @@ pg_restore -d "$NEW_DATABASE_URL" --no-owner canvix-backup-20261221.dump
 - Use the **direct** string for both commands — `pg_dump` needs
   session-level access the pooler does not provide (same reason as
   migrations).
-- Neon additionally offers **point-in-time restore** via branches (the
-  restore history window is 7 days on the free plan, longer on paid) and **database branching**: a branch is a
-  copy-on-write clone of your database in seconds —
+- **Restore into an empty database.** `pg_restore` does not merge into
+  existing objects: restoring over a database that already has the
+  schema produces duplicate-object errors partway through. Create a fresh
+  empty database (or a fresh Neon branch — the branch's initial state is
+  empty) and restore into that. The drill below already assumes this;
+  `--no-owner` avoids role-mismatch failures between hosts.
+- Neon additionally offers **point-in-time restore** via branches (on the
+  Free plan the restore history window is 6 hours with history capped at
+  1 GB; paid plans extend it — see Neon's
+  [history window docs](https://neon.com/docs/postgres/backup-restore/history-window)
+  and [plans page](https://neon.com/pricing)) and **database branching**:
+  a branch is a copy-on-write clone of your database in seconds —
   `neon branches create` in the Neon CLI or **Branches** in the Console.
   Restoring "to a new branch and verifying before switching" is the safest
   recovery drill: branch → `pg_restore` into it → point a local instance at

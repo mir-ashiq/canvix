@@ -167,8 +167,9 @@ in the Neon CLI). Point `DATABASE_URL` at the branch's direct
 connection string, run `npm run db:setup` against it, and your main
 database is never touched — schema experiments, seed refreshes, and
 anything else you would rather not rehearse on real data. Drop the
-branch when done (Console or `neon branches abandon`). The same
-pattern is the right one for Vercel *preview* deployments — see § 6.2.
+branch when done (Console or `neon branches delete <name-or-id>`).
+The same pattern is the right one for Vercel *preview* deployments —
+see § 6.2.
 
 Open **http://localhost:3000/api/health**. It runs the whole stack in order —
 environment → connectivity → migrations → seed — and on success you get:
@@ -205,8 +206,9 @@ During import (or later under **Settings → Environment Variables**), add:
 |---|---|---|
 | `DATABASE_URL` | the **pooled** connection string (`…-pooler…aws.neon.tech…`) | Production |
 
-Set the row above for **Production only**. Preview and Development are
-next (do not reuse the production URL for them).
+The row above is for **Production only** — do not scope it to Preview or
+Development; those environments get their own isolated databases (see
+the preview guidance below).
 
 The pooled URL is the right default for Vercel: every serverless function
 invocation is its own short-lived client, and Neon's pooler multiplexes them
@@ -225,13 +227,22 @@ clean options:
   copy-on-write clone as § 5's local-dev tip), set the **Preview**
   environment's `DATABASE_URL` to its pooled string, run `npm run
   db:setup` against it once from your machine, and drop the branch when
-  the work ships. Your mainline database stays untouched.
-- **The Neon Vercel integrations automate exactly this:** the Vercel
-  Marketplace "Neon Postgres" (Vercel-Managed) and "Neon"
-  (Neon-Managed) integrations both create a database branch per preview
-  deployment and set its `DATABASE_URL` automatically — with cleanup
-  when the Git branch goes away (Neon-Managed) or the deployment
-  retention expires (Vercel-Managed).
+  the work ships. Your mainline database stays untouched. **When a later
+  commit adds a migration, the Vercel build will not apply it** —
+  builds never run migrations — so re-run `npm run db:setup` against the
+  preview branch (export its direct connection string first) whenever
+  the schema changes.
+- **The Neon Vercel integrations automate the same isolation:** the
+  Vercel Marketplace "Neon Postgres" (Vercel-Managed) and "Neon"
+  (Neon-Managed) integrations can create a database branch per preview
+  deployment and set its `DATABASE_URL` automatically. For the
+  Vercel-Managed integration this is **opt-in, not automatic**: select
+  **Preview** under **Create database branch for deployment** when
+  connecting the project (the Neon-Managed integration works similarly).
+  Cleanup then follows the Git branch's deletion (Neon-Managed) or
+  Vercel's deployment retention policy (Vercel-Managed). Preview
+  branches still need migrations applied manually when the schema
+  changes — same caveat as the bullet above.
 
 The manual env-var path above is what this guide documents because it
 matches any CI/CD shape and keeps preview databases explicit; if you use
@@ -239,7 +250,7 @@ an integration, confirm the production `DATABASE_URL` it set before your
 first deploy. Either way: production data and preview data live in
 different databases.
 
-### 6.3 Initialize the database (once)
+### 6.3 Initialize the database (once per schema change)
 
 The deployed app does not run migrations. From your machine — a **clone
 of the repository with `npm install` already run** (§ 3; `db:setup`
@@ -252,7 +263,9 @@ npm run db:setup
 ```
 
 Then **redeploy** (or just deploy — first deploy after the DB is ready is
-fine): Vercel → Deployments → latest → **Redeploy**.
+fine): Vercel → Deployments → latest → **Redeploy**. Repeat this step any
+time a later commit ships a new migration — Vercel builds never run
+migrations, so new schema reaches the database only when you do.
 
 ### 6.4 Verify
 

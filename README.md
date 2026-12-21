@@ -526,9 +526,12 @@ out of the box — Canvix auto-applies the right flags:
 
 Replace `[YOUR-PASSWORD]` with your database password, put the same URL in
 the `export` (as shown above — `db:setup` reads the environment, `.env` only
-covers `npm run dev`), and you're done. If anything looks off later, open
-**`/api/health`** on your server — it checks
-env → connectivity → migrations → seed and prints the exact fix.
+covers `npm run dev`), and you're done. While it stays exported, the
+variable also wins over `.env` for the app — to switch databases later,
+re-export or `unset DATABASE_URL` first, then restart `npm run dev`
+(the [Neon guide](docs/NEON-SETUP.md) explains the details). If
+anything looks off later, open **`/api/health`** on your server — it
+checks env → connectivity → migrations → seed and prints the exact fix.
 
 Production build:
 

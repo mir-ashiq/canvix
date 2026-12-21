@@ -18,6 +18,15 @@ Free & open-source graphic design tool — a community-built [Canva](https://can
 
 <a href="https://www.coderabbit.ai"><img src=".github/assets/coderabbit-logo.svg" width="220" alt="CodeRabbit — AI code review" /></a>
 
+<!-- Neon logo: official brand assets (neon.com/brand), unmodified —
+     light variant for light theme, dark variant for dark theme. -->
+<a href="https://neon.com">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/neon-logo-dark.svg">
+    <img src=".github/assets/neon-logo-light.svg" width="220" alt="Sponsored by Neon">
+  </picture>
+</a>
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-00C4CC.svg)](LICENSE)
 [![CI](https://github.com/mir-ashiq/canvix/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mir-ashiq/canvix/actions/workflows/ci.yml)
 [![Next.js](https://img.shields.io/badge/Next.js%2016-black?logo=next.js)](https://nextjs.org)
@@ -491,7 +500,7 @@ project and never unlock exclusive editor features.
 
 ## 🚀 Quick start
 
-> **Prerequisites:** [Node.js 20+](https://nodejs.org) (or [Bun](https://bun.sh)), and a PostgreSQL database — a free [Supabase](https://supabase.com) project is the easiest start (any other Postgres works too: Neon, RDS, Docker, local).
+> **Prerequisites:** [Node.js 20+](https://nodejs.org) (or [Bun](https://bun.sh)), and a PostgreSQL database — a free [Supabase](https://supabase.com) project is the easiest start (any other Postgres works too: Neon, RDS, Docker, local). Running on **Neon**? The step-by-step is in [`docs/NEON-SETUP.md`](docs/NEON-SETUP.md).
 
 ```bash
 git clone https://github.com/mir-ashiq/canvix.git
@@ -559,6 +568,9 @@ forward-only-migrations caveat.
 
 1. Import the repo, set `DATABASE_URL` (the **transaction pooler** URL —
    `…pooler.supabase.com:6543` — Vercel functions have no IPv6 route).
+   Using **Neon** as the database? Follow
+   [`docs/NEON-SETUP.md`](docs/NEON-SETUP.md) § 6 — the same flow with
+   Neon's pooled/direct connection strings.
 2. `npm run db:setup` once from anywhere with DB access (migrations +
    templates), then deploy. `postinstall` regenerates the Prisma client
    on every build.

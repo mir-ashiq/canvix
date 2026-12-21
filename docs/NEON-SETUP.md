@@ -207,8 +207,11 @@ During import (or later under **Settings → Environment Variables**), add:
 | `DATABASE_URL` | the **pooled** connection string (`…-pooler…aws.neon.tech…`) | Production |
 
 The row above is for **Production only** — do not scope it to Preview or
-Development; those environments get their own isolated databases (see
-the preview guidance below).
+Development. **Preview** environments get their own isolated database
+(the preview guidance below). **Development** (the Vercel CLI's local
+`vercel dev` flow, if you use it) can simply reuse your local `.env`
+from § 4 — the same direct connection string you exported for setup.
+Nothing else to configure in the table for either.
 
 The pooled URL is the right default for Vercel: every serverless function
 invocation is its own short-lived client, and Neon's pooler multiplexes them

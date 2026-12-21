@@ -6,7 +6,7 @@
     "role": "maintainer",
     "name": "Ashiq Hussain Mir",
     "email": "imseldrith@gmail.com",
-    "description": "Solo maintainer of Canvix, a free and open-source graphic design platform, and a final-year computer-science student based in Jammu & Kashmir, India. Building Canvix full-time around classes since September 2026: 160+ commits, 156 test files (1,575 unit tests plus a 39-file Playwright end-to-end suite) and a live public deployment at canvix.app, all MIT-licensed. Requesting a six-month runway to deliver a design-output correctness, reproducible design-evaluation and creator-education program — a scope deliberately distinct from the pending NLnet application (deployment trust, collaboration scaling, mobile editing, sharing and v1.0 stabilization), so that no hour or deliverable is funded twice.",
+    "description": "Solo maintainer of Canvix, a free and open-source graphic design platform, and a final-year computer-science student based in Jammu & Kashmir, India. Building Canvix actively since September 2026: 275 commits, 1.0k GitHub stars, 205 forks, 1,693 unit tests plus a 39-spec Playwright end-to-end suite, and a live deployment at canvix.app with 776 registered users, 21.0k designs created, and 1.6M API requests over 14 days — all MIT-licensed. Requesting a six-month runway to deliver a design-output correctness, reproducible design-evaluation and creator-education program — a scope deliberately distinct from the pending NLnet application (deployment trust, collaboration scaling, mobile editing, sharing and v1.0 stabilization), so that no hour or deliverable is funded twice.",
     "webpageUrl": {
       "url": "https://github.com/mir-ashiq"
     }
@@ -15,7 +15,7 @@
     {
       "guid": "canvix",
       "name": "Canvix",
-      "description": "Free and open-source graphic design platform — a self-hostable, browser-based editor with a 366-template library, real-time collaboration, and local exports to PNG, JPG, SVG, vector PDF, PPTX, GIF and video. MIT-licensed: every feature free, no watermarks, no paywalls, and try-without-account. The AI layer is modular and provider-independent (text, vision, image and video capability slots with bring-your-own-key), and AI-assisted designs remain native, editable elements rather than flattened images — so machine help still produces real design work. One-command Docker self-hosting makes it infrastructure any school, nonprofit or small organization can run itself. This grant funds design-output correctness (exact text and colors, reliable geometry), reproducible design-quality evaluation, and open creator education for the next six months.",
+      "description": "Free and open-source graphic design platform — a self-hostable, browser-based editor with a 366-template library, real-time collaboration, MCP agent server (21 tools), and local exports to PNG, JPG, SVG, vector PDF, PPTX, GIF and video. MIT-licensed: every feature free, no watermarks, no paywalls, and try-without-account. The AI layer is modular and provider-independent (text, vision, image and video capability slots with bring-your-own-key), and AI-assisted designs remain native, editable elements rather than flattened images — so machine help still produces real design work. One-command Docker self-hosting makes it infrastructure any school, nonprofit or small organization can run itself. This grant funds design-output correctness (exact text and colors, reliable geometry), reproducible design-quality evaluation, and open creator education for the next six months.",
       "webpageUrl": {
         "url": "https://canvix.app",
         "wellKnown": "https://canvix.app/.well-known/funding-manifest-urls"
@@ -39,6 +39,12 @@
   ],
   "funding": {
     "channels": [
+      {
+        "guid": "github-sponsors",
+        "type": "payment-provider",
+        "address": "https://github.com/sponsors/mir-ashiq",
+        "description": "Direct monthly or one-time project support via GitHub Sponsors."
+      },
       {
         "guid": "to-be-confirmed",
         "type": "bank",

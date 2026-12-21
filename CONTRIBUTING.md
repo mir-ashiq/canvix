@@ -9,9 +9,15 @@ git clone https://github.com/mir-ashiq/canvix.git
 cd canvix
 npm install
 cp .env.example .env   # then set DATABASE_URL (Supabase / Neon / local Postgres)
-npm run db:setup        # migrations + the 110-template seed, one command
+npm run db:setup        # migrations + the template-library seed, one command
 npm run dev
 ```
+
+> **Note:** `db:setup` reads `DATABASE_URL` from the *process
+> environment* — `export DATABASE_URL='…'` in your shell first (a
+> `.env` file alone only covers `npm run dev`). Using **Neon**?
+> [`docs/NEON-SETUP.md`](docs/NEON-SETUP.md) walks the whole setup,
+> including the direct-vs-pooled connection strings.
 
 > `npm run lint` and `npm run typecheck` must pass before every commit.
 > (bun works too — `bun install`, `bun run dev` — the lockfile is npm's.)

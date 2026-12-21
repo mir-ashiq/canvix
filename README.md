@@ -18,6 +18,15 @@ Free & open-source graphic design tool — a community-built [Canva](https://can
 
 <a href="https://www.coderabbit.ai"><img src=".github/assets/coderabbit-logo.svg" width="220" alt="CodeRabbit — AI code review" /></a>
 
+<!-- Neon logo: official brand assets (neon.com/brand), unmodified —
+     light variant for light theme, dark variant for dark theme. -->
+<a href="https://neon.com">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/neon-logo-dark.svg">
+    <img src=".github/assets/neon-logo-light.svg" width="220" alt="Sponsored by Neon">
+  </picture>
+</a>
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-00C4CC.svg)](LICENSE)
 [![CI](https://github.com/mir-ashiq/canvix/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mir-ashiq/canvix/actions/workflows/ci.yml)
 [![Next.js](https://img.shields.io/badge/Next.js%2016-black?logo=next.js)](https://nextjs.org)
@@ -491,7 +500,7 @@ project and never unlock exclusive editor features.
 
 ## 🚀 Quick start
 
-> **Prerequisites:** [Node.js 20+](https://nodejs.org) (or [Bun](https://bun.sh)), and a PostgreSQL database — a free [Supabase](https://supabase.com) project is the easiest start (any other Postgres works too: Neon, RDS, Docker, local).
+> **Prerequisites:** [Node.js 20+](https://nodejs.org) (or [Bun](https://bun.sh)), and a PostgreSQL database — a free [Supabase](https://supabase.com) project is the easiest start (any other Postgres works too: Neon, RDS, Docker, local). Running on **Neon**? The step-by-step is in [`docs/NEON-SETUP.md`](docs/NEON-SETUP.md).
 
 ```bash
 git clone https://github.com/mir-ashiq/canvix.git
@@ -499,8 +508,9 @@ cd canvix
 npm install            # or: bun install
 
 # set up the database (get a connection string first — see below)
-cp .env.example .env   # then edit DATABASE_URL
-npm run db:setup       # migrations + 110 free templates, in one command
+cp .env.example .env   # then edit DATABASE_URL (for npm run dev)
+export DATABASE_URL='postgresql://…'   # db:setup reads the env var, not .env
+npm run db:setup       # migrations + the free template library, in one command
 
 npm run dev            # → http://localhost:3000
 ```
@@ -514,9 +524,14 @@ out of the box — Canvix auto-applies the right flags:
 | Transaction pooler *(recommended)* | `…pooler.supabase.com:6543/postgres` | IPv4-friendly; Canvix auto-adds `pgbouncer=true&connection_limit=1` |
 | Direct connection | `db.<ref>.supabase.co:5432/postgres` | IPv6-only on most plans — use it only if your host has an IPv6 route |
 
-Replace `[YOUR-PASSWORD]` with your database password, and you're done. If
-anything looks off later, open **`/api/health`** on your server — it checks
-env → connectivity → migrations → seed and prints the exact fix.
+Replace `[YOUR-PASSWORD]` with your database password, put the same URL in
+the `export` (as shown above — `db:setup` reads the environment, `.env` only
+covers `npm run dev`), and you're done. While it stays exported, the
+variable also wins over `.env` for the app — to switch databases later,
+re-export or `unset DATABASE_URL` first, then restart `npm run dev`
+(the [Neon guide](docs/NEON-SETUP.md) explains the details). If
+anything looks off later, open **`/api/health`** on your server — it
+checks env → connectivity → migrations → seed and prints the exact fix.
 
 Production build:
 
@@ -559,6 +574,9 @@ forward-only-migrations caveat.
 
 1. Import the repo, set `DATABASE_URL` (the **transaction pooler** URL —
    `…pooler.supabase.com:6543` — Vercel functions have no IPv6 route).
+   Using **Neon** as the database? Follow
+   [`docs/NEON-SETUP.md`](docs/NEON-SETUP.md) § 6 — the same flow with
+   Neon's pooled/direct connection strings.
 2. `npm run db:setup` once from anywhere with DB access (migrations +
    templates), then deploy. `postinstall` regenerates the Prisma client
    on every build.

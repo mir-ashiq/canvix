@@ -230,6 +230,27 @@ test.describe('Wave 4 — AI Power-Up', () => {
   test('local image tools: upscaler really enlarges; brush eraser + alt UI are wired', async ({ page }) => {
     await register(page, 'local')
     const designId = await createDesign(page, 'w4 local', [imageEl()])
+
+    // v0.36.2 (issue #156): the engine toggle auto-defaults to THIS
+    // DEVICE on keyless instances — the /api/ai/capabilities probe
+    // (fired at editor mount) records imageEditing=false and
+    // getImageToolsEngine() folds that in. Mock the capabilities probe
+    // keyless BEFORE the editor mounts, so the auto-default is
+    // deterministic on every host; the image-edit route is mocked to the
+    // NO_PROVIDER 503 shape for the provider-engine fallback pass below
+    // (dev machines may carry a .z-ai-config whose provider would
+    // otherwise answer — or refuse — for real).
+    await page.route('**/api/ai/capabilities', (route) =>
+      route.fulfill({
+        json: { configured: false, capabilities: { imageEditing: false, vision: false } },
+      }),
+    )
+    await page.route('**/api/ai/image-edit', (route) =>
+      route.fulfill({
+        status: 503,
+        json: { error: 'This feature requires an AI provider configured on the server.', code: 'NO_PROVIDER' },
+      }),
+    )
     await openEditor(page, designId)
 
     // select the image through the Layers tab
@@ -240,26 +261,19 @@ test.describe('Wave 4 — AI Power-Up', () => {
     await expect(page.getByRole('button', { name: 'Brush eraser' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Alt text' })).toBeVisible()
 
-    // v0.22: the engine toggle — provider is the DEFAULT (user request);
-    // with no provider configured the upscale transparently runs on-device.
-    // The route is mocked to the NO_PROVIDER 503 shape so the test is
-    // deterministic on every host (dev machines may carry a .z-ai-config
-    // whose provider would otherwise answer — or refuse — for real).
-    await page.route('**/api/ai/image-edit', (route) =>
-      route.fulfill({
-        status: 503,
-        json: { error: 'This feature requires an AI provider configured on the server.', code: 'NO_PROVIDER' },
-      }),
-    )
     await page.getByRole('button', { name: 'Upscale image' }).click()
     const engineGroup = page.getByRole('group', { name: 'Engine — provider or this device' })
     await expect(engineGroup).toBeVisible()
-    await expect(engineGroup.getByTestId('engine-provider')).toHaveAttribute('aria-pressed', 'true')
-    await expect(engineGroup.getByTestId('engine-device')).toHaveAttribute('aria-pressed', 'false')
+    // the v0.36.2 keyless auto-default: device pressed, provider not
+    await expect(engineGroup.getByTestId('engine-device')).toHaveAttribute('aria-pressed', 'true')
+    await expect(engineGroup.getByTestId('engine-provider')).toHaveAttribute('aria-pressed', 'false')
 
-    // run the upscale with the default (provider) engine — no provider is
-    // configured in this suite, so the deterministic on-device pass runs
-    // and the toast says so; 2x on the 8×8 red square → 16×16
+    // v0.36.2 coverage: a user can still explicitly choose PROVIDER on
+    // a keyless instance — the 503 NO_PROVIDER shape falls back to the
+    // deterministic on-device pass and the toast honestly says so;
+    // 2x on the 8×8 red square → 16×16
+    await engineGroup.getByTestId('engine-provider').click()
+    await expect(engineGroup.getByTestId('engine-provider')).toHaveAttribute('aria-pressed', 'true')
     await page.getByRole('button', { name: /2× → 16px/ }).click()
     await page.getByRole('button', { name: /Upscale to 16×16/ }).click()
     await expect(page.getByText('Upscaled 2×', { exact: true }).first()).toBeVisible({ timeout: 30_000 })

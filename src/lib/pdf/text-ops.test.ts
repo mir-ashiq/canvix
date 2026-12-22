@@ -164,7 +164,7 @@ describe('PdfFontRegistry + drawing', () => {
     expect(doc).toContain('/CIDToGIDMap /Identity')
     expect(doc).toContain('/FontFile2')
     expect(doc).toContain('beginbfchar')
-    expect(doc).toContain('/CVX001+Poppins-Regular')
+    expect(doc).toContain('/CVXAAA+Poppins-Regular')
     const wMatch = /\/W \[0 \[([\d .]+)\]\]/.exec(doc)
     expect(wMatch).toBeTruthy()
     // consecutive-widths run form covering every subset glyph

@@ -67,7 +67,7 @@ describe('exportDesignToPdf (node — std14 ladder offline)', () => {
     expect(doc).toContain('/Subtype /Type0')
     expect(doc).toContain('/FontFile2')
     expect(doc).toContain('/ToUnicode')
-    expect(doc).toContain('/CVX001+Poppins-Regular')
+    expect(doc).toContain('/CVXAAA+Poppins-Regular')
     // hex TJ runs (Identity-H glyph ids), not literal strings
     expect(doc).toMatch(/\[<[0-9a-f]{4}>/)
     void faceKey

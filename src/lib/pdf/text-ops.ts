@@ -412,7 +412,10 @@ export class PdfFontRegistry {
 
   private emitTtfFont(name: string, subset: SubsetResult): number {
     void name
-    const tag = `CVX${String(++this.subsetTag).padStart(3, '0')}`
+    // A subset tag is exactly six uppercase letters (ISO 32000-1, 9.6.4); digits are not a
+    // valid tag, and readers then treat the font as a complete one. CVXAAA, CVXAAB, …
+    const n = this.subsetTag++
+    const tag = 'CVX' + [n / 676, n / 26, n].map((d) => String.fromCharCode(65 + (Math.floor(d) % 26))).join('')
     const baseFont = `/${tag}+${subset.psName}`
     const ff2 = this.pdf.addStreamObject(`/Length1 ${subset.bytes.length}`, subset.bytes)
     const descriptor = this.pdf.addObject(

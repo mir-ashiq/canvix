@@ -541,6 +541,8 @@ input[type="number"] {
   z-index: 40;
   padding: 0;
   margin: 0;
+  /* grow with the text: a <textarea> is two rows tall by default, and overflow is hidden */
+  field-sizing: content;
 }
 
 /* v0.35.1 (D10): rich-mirror editing — hide the overlay's own glyphs

@@ -11,6 +11,7 @@ import {
   layoutTextElement,
   PdfFontRegistry,
   roundedRectOps,
+  subsetFontTag,
   textElementIsRaster,
 } from './text-ops'
 
@@ -262,5 +263,21 @@ describe('roundedRectOps', () => {
     const ops = roundedRectOps(0, 0, 100, 50, 10, '#00FF00', 1000)
     expect((ops.match(/ c(?:\n|$)/g) ?? []).length).toBe(4)
     expect(ops).toContain('h f')
+  })
+})
+
+describe('subsetFontTag', () => {
+  it('gives six uppercase letters, counting up from CVXAAA', () => {
+    expect(subsetFontTag(0)).toBe('CVXAAA')
+    expect(subsetFontTag(1)).toBe('CVXAAB')
+    expect(subsetFontTag(26)).toBe('CVXABA')
+    expect(subsetFontTag(26 ** 3)).toBe('CVYAAA')
+  })
+
+  it('never repeats a tag: it throws once the six letters run out', () => {
+    const count = 26 ** 6 - (2 * 26 ** 5 + 21 * 26 ** 4 + 23 * 26 ** 3)
+    expect(subsetFontTag(count - 1)).toBe('ZZZZZZ')
+    expect(() => subsetFontTag(count)).toThrow(RangeError)
+    expect(() => subsetFontTag(-1)).toThrow(RangeError)
   })
 })

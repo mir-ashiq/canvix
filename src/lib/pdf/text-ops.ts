@@ -358,6 +358,26 @@ const STD14_VARIANTS: Record<string, string[]> = {
   Courier: ['Courier', 'Courier-Bold', 'Courier-Oblique', 'Courier-BoldOblique'],
 }
 
+const SUBSET_TAG_FIRST = 2 * 26 ** 5 + 21 * 26 ** 4 + 23 * 26 ** 3 // "CVXAAA" read as a base-26 number
+const SUBSET_TAG_COUNT = 26 ** 6 - SUBSET_TAG_FIRST
+
+/** The tag that prefixes the n-th subset font's name: CVXAAA, CVXAAB, … ZZZZZZ.
+ * A subset tag is exactly six uppercase letters (ISO 32000-1, 9.6.4); digits are
+ * not valid, and readers then treat the font as a complete one. Tags never
+ * repeat within a registry: past the last one this throws instead of wrapping. */
+export function subsetFontTag(n: number): string {
+  if (!Number.isInteger(n) || n < 0 || n >= SUBSET_TAG_COUNT) {
+    throw new RangeError(`no subset font tag left for font ${n}`)
+  }
+  let v = SUBSET_TAG_FIRST + n
+  let tag = ''
+  for (let i = 0; i < 6; i++) {
+    tag = String.fromCharCode(65 + (v % 26)) + tag
+    v = Math.floor(v / 26)
+  }
+  return tag
+}
+
 function buildToUnicode(subset: SubsetResult): string {
   const lines = [
     '/CIDInit /ProcSet findresource begin',
@@ -412,7 +432,7 @@ export class PdfFontRegistry {
 
   private emitTtfFont(name: string, subset: SubsetResult): number {
     void name
-    const tag = `CVX${String(++this.subsetTag).padStart(3, '0')}`
+    const tag = subsetFontTag(this.subsetTag++)
     const baseFont = `/${tag}+${subset.psName}`
     const ff2 = this.pdf.addStreamObject(`/Length1 ${subset.bytes.length}`, subset.bytes)
     const descriptor = this.pdf.addObject(

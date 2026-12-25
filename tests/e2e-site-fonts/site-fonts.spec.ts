@@ -155,36 +155,58 @@ test('text measured before its font arrived is re-measured when it loads', async
   expect(res.status(), `create design: ${await res.text()}`).toBeLessThan(300)
   const designId = ((await res.json()) as { id: string }).id
 
+  // Hold the font file back until the canvas has laid the line out, so
+  // the first measurement is certain to be the fallback face's whatever
+  // the network and mounting order.
+  let releaseFont = () => {}
+  const fontHeld = new Promise<void>((resolve) => {
+    releaseFont = resolve
+  })
+  await page.route('**/api/fonts/site/site-regular.ttf', async (route) => {
+    await fontHeld
+    await route.continue()
+  })
+
   await page.goto(`/design/${designId}`)
   await expect(page.getByLabel('Design canvas')).toBeVisible({ timeout: 60_000 })
 
-  // the width the canvas laid the line out with, against the width of
-  // the same line in the real face once it has loaded
-  const widths = () =>
-    page.evaluate(async (line) => {
-      await document.fonts.load('64px SiteBrand')
-      const loaded = [...document.fonts].some((f) => f.family === 'SiteBrand' && f.status === 'loaded')
-      const ctx = document.createElement('canvas').getContext('2d')!
-      ctx.font = '64px SiteBrand'
-      const real = ctx.measureText(line).width
-      ctx.font = '64px serif'
-      const fallback = ctx.measureText(line).width
+  // the widths the canvas has laid the line out with, one per stage
+  const laidOutWidths = () =>
+    page.evaluate((line) => {
       type TextNode = { text(): string; textWidth: number }
       type Stages = { stages: { find(selector: string): TextNode[] }[] }
       const konva = (window as unknown as { Konva?: Stages }).Konva
-      const laidOut = (konva?.stages ?? [])
+      return (konva?.stages ?? [])
         .flatMap((stage) => stage.find('Text'))
         .filter((node) => node.text() === line)
         .map((node) => node.textWidth)
-      return { loaded, real, fallback, laidOut }
     }, text)
 
-  await expect.poll(async () => (await widths()).loaded, { timeout: 30_000 }).toBe(true)
-  const { real, fallback } = await widths()
-  expect(Math.abs(real - fallback), 'the fixture face and the fallback differ in width').toBeGreaterThan(10)
+  await expect.poll(async () => (await laidOutWidths()).length, { timeout: 30_000 }).toBeGreaterThan(0)
+  const before = await laidOutWidths()
+  expect(
+    await page.evaluate(() => [...document.fonts].some((f) => f.family === 'SiteBrand')),
+    'the face is not registered while its file is held back',
+  ).toBe(false)
+  releaseFont()
+
+  // the real width of the line once the face has loaded
+  const realWidth = () =>
+    page.evaluate(async (line) => {
+      if (![...document.fonts].some((f) => f.family === 'SiteBrand' && f.status === 'loaded')) return null
+      const ctx = document.createElement('canvas').getContext('2d')!
+      ctx.font = '64px SiteBrand'
+      return ctx.measureText(line).width
+    }, text)
+
+  await expect.poll(realWidth, { timeout: 30_000 }).not.toBeNull()
+  const real = (await realWidth())!
+  for (const w of before) {
+    expect(Math.abs(w - real), 'the line was first laid out with the fallback face').toBeGreaterThan(10)
+  }
   await expect
     .poll(async () => {
-      const { laidOut } = await widths()
+      const laidOut = await laidOutWidths()
       return laidOut.length > 0 && laidOut.every((w) => Math.abs(w - real) < 1)
     }, { timeout: 15_000, message: 'every canvas text node was re-measured with the loaded face' })
     .toBe(true)

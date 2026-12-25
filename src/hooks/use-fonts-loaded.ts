@@ -17,11 +17,14 @@ export function useFontEpoch(): number {
  * again, so a node created before its font arrived keeps the fallback
  * face's line breaks and widths: centred text sits off-centre and long
  * lines spill out of their box. Re-measure every text node of the stage
- * with the faces that are loaded now, then repaint.
+ * with the faces that are loaded now, then repaint. A re-measured node
+ * can change height without telling the transformer around it, so the
+ * selection boxes are refreshed as well.
  */
 export function remeasureStageText(stage: Konva.Stage | null): void {
   if (!stage) return
   for (const node of stage.find('Text, TextPath')) (node as Konva.Text)._setTextData()
+  for (const tr of stage.find('Transformer')) (tr as Konva.Transformer).forceUpdate()
   stage.batchDraw()
 }
 

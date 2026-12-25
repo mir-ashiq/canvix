@@ -106,3 +106,108 @@ test('site fonts: routes, resolver priority, dropdown, canvas face', async ({ pa
   await page.getByRole('button', { name: 'site', exact: true }).click()
   await expect(page.getByRole('option', { name: /SiteBrand/ }), 'the site family is selectable').toBeVisible()
 })
+
+/**
+ * Text is laid out when the design opens, before the font file has
+ * arrived, so it is first measured with a fallback face. When the real
+ * face loads the canvas has to measure it again: otherwise centred text
+ * sits off-centre and long lines spill out of their box.
+ */
+test('text measured before its font arrived is re-measured when it loads', async ({ page }) => {
+  test.setTimeout(120_000)
+  const text = 'Wishing you a very merry day'
+  const res = await page.request.post(`${BASE}/api/designs`, {
+    data: {
+      name: 'font re-measure',
+      width: 1080,
+      height: 720,
+      pages: [
+        {
+          id: 'p1',
+          background: { type: 'solid', color: '#FFFFFF' },
+          elements: [
+            {
+              id: 't1',
+              type: 'text',
+              name: 'centred line',
+              x: 0,
+              y: 300,
+              width: 1080,
+              height: 80,
+              rotation: 0,
+              opacity: 1,
+              locked: false,
+              visible: true,
+              text,
+              fontSize: 64,
+              fontFamily: 'SiteBrand',
+              bold: false,
+              italic: false,
+              underline: false,
+              align: 'center',
+              fill: '#1F2226',
+            },
+          ],
+        },
+      ],
+    },
+  })
+  expect(res.status(), `create design: ${await res.text()}`).toBeLessThan(300)
+  const designId = ((await res.json()) as { id: string }).id
+
+  // Hold the font file back until the canvas has laid the line out, so
+  // the first measurement is certain to be the fallback face's whatever
+  // the network and mounting order.
+  let releaseFont = () => {}
+  const fontHeld = new Promise<void>((resolve) => {
+    releaseFont = resolve
+  })
+  await page.route('**/api/fonts/site/site-regular.ttf', async (route) => {
+    await fontHeld
+    await route.continue()
+  })
+
+  await page.goto(`/design/${designId}`)
+  await expect(page.getByLabel('Design canvas')).toBeVisible({ timeout: 60_000 })
+
+  // the widths the canvas has laid the line out with, one per stage
+  const laidOutWidths = () =>
+    page.evaluate((line) => {
+      type TextNode = { text(): string; textWidth: number }
+      type Stages = { stages: { find(selector: string): TextNode[] }[] }
+      const konva = (window as unknown as { Konva?: Stages }).Konva
+      return (konva?.stages ?? [])
+        .flatMap((stage) => stage.find('Text'))
+        .filter((node) => node.text() === line)
+        .map((node) => node.textWidth)
+    }, text)
+
+  await expect.poll(async () => (await laidOutWidths()).length, { timeout: 30_000 }).toBeGreaterThan(0)
+  const before = await laidOutWidths()
+  expect(
+    await page.evaluate(() => [...document.fonts].some((f) => f.family === 'SiteBrand')),
+    'the face is not registered while its file is held back',
+  ).toBe(false)
+  releaseFont()
+
+  // the real width of the line once the face has loaded
+  const realWidth = () =>
+    page.evaluate(async (line) => {
+      if (![...document.fonts].some((f) => f.family === 'SiteBrand' && f.status === 'loaded')) return null
+      const ctx = document.createElement('canvas').getContext('2d')!
+      ctx.font = '64px SiteBrand'
+      return ctx.measureText(line).width
+    }, text)
+
+  await expect.poll(realWidth, { timeout: 30_000 }).not.toBeNull()
+  const real = (await realWidth())!
+  for (const w of before) {
+    expect(Math.abs(w - real), 'the line was first laid out with the fallback face').toBeGreaterThan(10)
+  }
+  await expect
+    .poll(async () => {
+      const laidOut = await laidOutWidths()
+      return laidOut.length > 0 && laidOut.every((w) => Math.abs(w - real) < 1)
+    }, { timeout: 15_000, message: 'every canvas text node was re-measured with the loaded face' })
+    .toBe(true)
+})

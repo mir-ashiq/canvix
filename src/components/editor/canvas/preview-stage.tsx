@@ -9,6 +9,7 @@ import { animateElementAt, pageAnimationDuration } from '@/lib/animations'
 import { beatEnvelopeAt, beatSourceOf } from '@/lib/media/beat-detect'
 import { playSfx } from '@/lib/sfx'
 import { PreviewElements } from './element-node'
+import { useRemeasureTextOnFontLoad } from '@/hooks/use-fonts-loaded'
 
 interface PreviewStageProps {
   page: PageData
@@ -31,6 +32,8 @@ export default function PreviewStage({ page, designWidth, designHeight, animated
   const containerRef = useRef<HTMLDivElement>(null)
   const layerRef = useRef<Konva.Layer | null>(null)
   const stageRef = useRef<Konva.Stage | null>(null)
+  // text measured before its webfont arrived is re-measured when it does
+  useRemeasureTextOnFontLoad(stageRef)
   const [size, setSize] = useState({ w: 0, h: 0 })
   // v0.18 (Wave 3): per-page size — derived once here so every caller
   // (preview, presenter, thumbnails) gets page overrides for free

@@ -9,9 +9,11 @@
 //   ensureDocumentFonts(pages)               — scan a document's text
 //   registerCustomFont(family, url, format)  — FontFace from /api/media
 //
-// Konva stages don't redraw on webfont arrival, so after a font
-// settles we broadcast `canvix:fonts-loaded`; CanvasStage listens
-// and batchDraws.
+// Konva stages don't redraw on webfont arrival, and they keep the
+// measurements they took with the fallback face. So whenever a face
+// finishes loading we broadcast `canvix:fonts-loaded`; the stages
+// listen (hooks/use-fonts-loaded.ts), re-measure their text and
+// repaint.
 // ─────────────────────────────────────────────────────────────
 
 import { FONTS, PRELOADED_FONTS } from './catalog'
@@ -25,9 +27,41 @@ export function weightAxisFor(family: string): string {
   return (entry?.weights ?? '400,700').split(',').join(';')
 }
 
+let fontEpoch = 0
+
+/** how many times a font has finished loading in this session */
+export function getFontEpoch(): number {
+  return fontEpoch
+}
+
 function broadcastFontsLoaded() {
   if (typeof window === 'undefined') return
+  fontEpoch++
   window.dispatchEvent(new CustomEvent('canvix:fonts-loaded'))
+}
+
+let watchingFontSet = false
+
+/**
+ * The browser fetches a face only when something first draws with it,
+ * and that is usually the canvas itself: the stylesheet is there, the
+ * first paint uses the fallback, and the file arrives afterwards. That
+ * goes for the preloaded families on a cold cache as much as for the
+ * on-demand ones, so listen to the document's own font set rather than
+ * to the paths in this file alone.
+ */
+function watchFontSet() {
+  if (watchingFontSet || typeof document === 'undefined' || !document.fonts?.addEventListener) return
+  watchingFontSet = true
+  document.fonts.addEventListener('loadingdone', broadcastFontsLoaded)
+}
+
+/** Call back each time a font finishes loading. Returns the unsubscribe. */
+export function subscribeFontsLoaded(onLoaded: () => void): () => void {
+  if (typeof window === 'undefined') return () => undefined
+  watchFontSet()
+  window.addEventListener('canvix:fonts-loaded', onLoaded)
+  return () => window.removeEventListener('canvix:fonts-loaded', onLoaded)
 }
 
 /**

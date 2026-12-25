@@ -26,6 +26,7 @@ import { elementGradientProps } from '@/lib/editor-utils'
 import { hitStrokeFloor } from '@/lib/touch-gestures'
 import { useEditorStore } from '@/store/editor-store'
 import { useLoadedImage } from './use-loaded-image'
+import { useFontEpoch } from '@/hooks/use-fonts-loaded'
 import { isImageFilterId, clampFilterIntensity, applyPresetToImageData } from '@/lib/image-filters'
 import { createCanvasMeasure, layoutRichLines, normalizeSpans } from '@/lib/rich-text'
 import type { TextSpan } from '@/lib/types'
@@ -150,7 +151,9 @@ function RichTextNode({
   common: Record<string, unknown>
   effect: Record<string, unknown>
 }) {
-  const runs = useMemo(() => layoutRichLines(t, spans, richMeasure), [t, spans])
+  // the runs are measured, so they are laid out again when a webfont arrives
+  const fontEpoch = useFontEpoch()
+  const runs = useMemo(() => layoutRichLines(t, spans, richMeasure), [t, spans, fontEpoch])
   const blockH = runs.length
     ? Math.max(...runs.map((r) => r.y)) + t.fontSize * t.lineHeight
     : t.fontSize * t.lineHeight
@@ -212,6 +215,8 @@ function ListTextNode({
   common: Record<string, unknown>
   effect: Record<string, unknown>
 }) {
+  // the size and the lines are measured, so both are worked out again when a webfont arrives
+  const fontEpoch = useFontEpoch()
   const size = effectiveFontSize(t)
   const rtl = t.direction === 'rtl'
   const rendered = t.uppercase ? t.text.toUpperCase() : t.text
@@ -232,7 +237,7 @@ function ListTextNode({
         },
         (text, style) => richMeasure(text, style)
       ),
-    [rendered, t.fontFamily, t.bold, t.italic, t.letterSpacing, t.lineHeight, size, t.width, t.listStyle, rtl]
+    [rendered, t.fontFamily, t.bold, t.italic, t.letterSpacing, t.lineHeight, size, t.width, t.listStyle, rtl, fontEpoch]
   )
   const blockH = lines.length ? Math.max(...lines.map((l) => l.y)) + size * t.lineHeight : size * t.lineHeight
   const fontStyle = `${t.italic ? 'italic ' : ''}${t.bold ? 'bold' : 'normal'}`
@@ -533,6 +538,10 @@ function ElementNodeImpl({ element: el, interactive, coarse, hiding, hideCell, r
   // its own element changes identity. Combined with structural sharing in
   // the store, a keystroke or remote live edit re-renders exactly ONE node
   // instead of the whole canvas.
+  //
+  // The one outside signal is a webfont arriving: an auto-fit text size is
+  // measured, so it is worked out again then (rare — once per font load).
+  useFontEpoch()
 
   // ── shared interaction handlers ────────────────────────────
   const handleClick = (e: KonvaEventObject<MouseEvent | TouchEvent>) => {

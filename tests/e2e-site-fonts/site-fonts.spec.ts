@@ -106,3 +106,86 @@ test('site fonts: routes, resolver priority, dropdown, canvas face', async ({ pa
   await page.getByRole('button', { name: 'site', exact: true }).click()
   await expect(page.getByRole('option', { name: /SiteBrand/ }), 'the site family is selectable').toBeVisible()
 })
+
+/**
+ * Text is laid out when the design opens, before the font file has
+ * arrived, so it is first measured with a fallback face. When the real
+ * face loads the canvas has to measure it again: otherwise centred text
+ * sits off-centre and long lines spill out of their box.
+ */
+test('text measured before its font arrived is re-measured when it loads', async ({ page }) => {
+  test.setTimeout(120_000)
+  const text = 'Wishing you a very merry day'
+  const res = await page.request.post(`${BASE}/api/designs`, {
+    data: {
+      name: 'font re-measure',
+      width: 1080,
+      height: 720,
+      pages: [
+        {
+          id: 'p1',
+          background: { type: 'solid', color: '#FFFFFF' },
+          elements: [
+            {
+              id: 't1',
+              type: 'text',
+              name: 'centred line',
+              x: 0,
+              y: 300,
+              width: 1080,
+              height: 80,
+              rotation: 0,
+              opacity: 1,
+              locked: false,
+              visible: true,
+              text,
+              fontSize: 64,
+              fontFamily: 'SiteBrand',
+              bold: false,
+              italic: false,
+              underline: false,
+              align: 'center',
+              fill: '#1F2226',
+            },
+          ],
+        },
+      ],
+    },
+  })
+  expect(res.status(), `create design: ${await res.text()}`).toBeLessThan(300)
+  const designId = ((await res.json()) as { id: string }).id
+
+  await page.goto(`/design/${designId}`)
+  await expect(page.getByLabel('Design canvas')).toBeVisible({ timeout: 60_000 })
+
+  // the width the canvas laid the line out with, against the width of
+  // the same line in the real face once it has loaded
+  const widths = () =>
+    page.evaluate(async (line) => {
+      await document.fonts.load('64px SiteBrand')
+      const loaded = [...document.fonts].some((f) => f.family === 'SiteBrand' && f.status === 'loaded')
+      const ctx = document.createElement('canvas').getContext('2d')!
+      ctx.font = '64px SiteBrand'
+      const real = ctx.measureText(line).width
+      ctx.font = '64px serif'
+      const fallback = ctx.measureText(line).width
+      type TextNode = { text(): string; textWidth: number }
+      type Stages = { stages: { find(selector: string): TextNode[] }[] }
+      const konva = (window as unknown as { Konva?: Stages }).Konva
+      const laidOut = (konva?.stages ?? [])
+        .flatMap((stage) => stage.find('Text'))
+        .filter((node) => node.text() === line)
+        .map((node) => node.textWidth)
+      return { loaded, real, fallback, laidOut }
+    }, text)
+
+  await expect.poll(async () => (await widths()).loaded, { timeout: 30_000 }).toBe(true)
+  const { real, fallback } = await widths()
+  expect(Math.abs(real - fallback), 'the fixture face and the fallback differ in width').toBeGreaterThan(10)
+  await expect
+    .poll(async () => {
+      const { laidOut } = await widths()
+      return laidOut.length > 0 && laidOut.every((w) => Math.abs(w - real) < 1)
+    }, { timeout: 15_000, message: 'every canvas text node was re-measured with the loaded face' })
+    .toBe(true)
+})

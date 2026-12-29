@@ -163,11 +163,16 @@ test('Ctrl+S acknowledges before claiming "Design saved"', async ({ page }) => {
   // the toast is acknowledgment-gated: nothing claims success while
   // the server's response is still in flight
   await page.waitForTimeout(800)
-  await expect(page.getByText('Design saved')).toHaveCount(0)
+  await expect(page.getByText('Design saved', { exact: true })).toHaveCount(0)
 
-  // acknowledge — now the toast may tell the truth
+  // acknowledge — now the toast may tell the truth. Exact text, always:
+  // the Radix toast root's own text is "Notification Design saved"
+  // (its visually-hidden screen-reader prefix), so a substring
+  // getByText resolves to BOTH the root span and the title div — a
+  // strict-mode violation the moment the toast opens (seen in the wild
+  // on 251488f's CI run)
   held.release()
-  await expect(page.getByText('Design saved')).toBeVisible({ timeout: 10_000 })
+  await expect(page.getByText('Design saved', { exact: true })).toBeVisible({ timeout: 10_000 })
 })
 
 // ── v0.31.4 (issue #126): the save indicator is a STATUS REGION in

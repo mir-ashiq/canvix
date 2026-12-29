@@ -81,7 +81,7 @@ vi.mock('@/lib/ai/provider', async (importOriginal) => {
   }
 })
 
-import { checkAuth, resolveMcpAuth, handleMcpText, OPERATOR_AUTH, type McpAuth, type McpRequestContext } from './server'
+import { checkAuth, resolveMcpAuth, handleMcpRequest, handleMcpText, OPERATOR_AUTH, type McpAuth, type McpRequestContext } from './server'
 import { buildTools } from './tools'
 import { newApiKeyValue, apiKeyIdFor } from '@/lib/auth/api-key'
 
@@ -215,6 +215,92 @@ describe('resolveMcpAuth — the cvx_ user rail', () => {
     } as never)
     const err = await resolveMcpAuth(reqWith({ authorization: `Bearer ${token}` }))
     expect((err as { error?: { message: string } }).error?.message).toContain('revoked')
+  })
+})
+
+// ── 2b. GHSA-mv4r-x877-x57f / GHSA-2265-3m6c-5p2r regression ───
+// A case-variant Bearer scheme (e.g. "bearer cvx_x") used to be
+// stripped leniently by the MCP rails but REJECTED silently by
+// authenticateApiKey's case-sensitive parse — that null ("no key")
+// then flowed into handleMcpRequest's `?? OPERATOR_AUTH` fallback,
+// handing the unscoped operator rail (every user's designs + the
+// operator's AI keys) to an anonymous caller. Both rails now parse
+// the scheme in one place, and a failed/ambiguous user-rail
+// resolution is a hard 401, never an operator upgrade.
+
+/** a minimal fake NextRequest: headers + a one-shot body reader */
+function fakeMcpRequest(headers: Record<string, string>, body: string): NextRequest {
+  const enc = new TextEncoder()
+  let sent = false
+  return {
+    headers: new Headers(headers),
+    body: {
+      getReader: () => ({
+        read: async () => {
+          if (sent) return { done: true, value: undefined }
+          sent = true
+          return { done: false, value: enc.encode(body) }
+        },
+        cancel: async () => undefined,
+      }),
+    },
+  } as unknown as NextRequest
+}
+
+function toolsCallBody() {
+  return JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search_designs', arguments: {} } })
+}
+
+describe('case-variant bearer schemes never reach the operator rail (GHSA-mv4r / GHSA-2265)', () => {
+  it('checkAuth still defers a lowercase bearer cvx_ token to the user rail', () => {
+    expect(checkAuth(reqWith({ authorization: 'bearer cvx_anything' }))).toBeNull()
+  })
+
+  it('resolveMcpAuth answers a bogus lowercase bearer cvx_ token with a 401 JSON-RPC error', async () => {
+    const r = await resolveMcpAuth(reqWith({ authorization: 'bearer cvx_anything' }))
+    expect((r as { error?: { code: number } }).error?.code).toBe(-32001)
+  })
+
+  it('end-to-end: lowercase bearer cvx_ + tools/call answers 401, never operator-scoped results', async () => {
+    const outcome = await handleMcpRequest(fakeMcpRequest({ authorization: 'bearer cvx_anything' }, toolsCallBody()))
+    expect(outcome.status).toBe(401)
+    const err = (Array.isArray(outcome.body) ? outcome.body[0] : outcome.body) as { error?: { code: number } }
+    expect(err?.error?.code).toBe(-32001)
+  })
+
+  it('end-to-end: an unknown cvx_ key with the exact Bearer scheme also stays 401', async () => {
+    const outcome = await handleMcpRequest(fakeMcpRequest({ authorization: 'Bearer cvx_unknownkey' }, toolsCallBody()))
+    expect(outcome.status).toBe(401)
+  })
+
+  it('a lowercase bearer with a REAL cvx_ key still authenticates its owner (RFC 7235)', async () => {
+    const token = newApiKeyValue()
+    const { db } = await import('@/lib/db')
+    vi.mocked(db.apiKey.findUnique).mockResolvedValueOnce({
+      id: apiKeyIdFor(token),
+      user: { id: 'user_a', username: 'alice' },
+      scopes: 'mcp',
+      expiresAt: null,
+      revokedAt: null,
+    } as never)
+    const auth = await resolveMcpAuth(reqWith({ authorization: `bearer ${token}` }))
+    expect(auth).toEqual({ kind: 'user', userId: 'user_a', username: 'alice' })
+  })
+
+  it('the true operator token still reaches the unscoped operator rail', async () => {
+    process.env.CANVIX_MCP_TOKEN = 'operator-secret'
+    const outcome = await handleMcpRequest(
+      fakeMcpRequest(
+        { authorization: 'Bearer operator-secret', host: 'localhost:3000' },
+        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+      )
+    )
+    expect(outcome.status).toBe(200)
+  })
+
+  it('no credential at all is 401, never a silent operator', async () => {
+    const outcome = await handleMcpRequest(fakeMcpRequest({ authorization: 'Basic cvx_anything' }, toolsCallBody()))
+    expect(outcome.status).toBe(401)
   })
 })
 

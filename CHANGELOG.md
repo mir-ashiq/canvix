@@ -3,6 +3,74 @@
 All notable changes to Canvix will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0).
 
+### Release — v0.36.4: security — the MCP endpoint can no longer be talked into the operator rail; SVG exports can no longer smuggle script
+
+A coordinated-disclosure security release — two critical reports about the
+same MCP flaw from independent researchers, plus an SVG export injection —
+all fixed here and published as GitHub Security Advisories with the
+reporters credited. **Self-hosters on affected builds should upgrade
+immediately** (`git pull` + re-deploy, or pull the new images).
+
+**Unscoped operator access via a case-variant bearer scheme (critical) —
+GHSA-mv4r-x877-x57f, reported by @mdpsec, and GHSA-2265-3m6c-5p2r,
+reported by @dolhan.** The two reports describe the same root cause from
+independent directions: `POST /api/mcp` stripped the Authorization scheme
+case-insensitively in the MCP rails but checked it case-sensitively in
+`authenticateApiKey` — a header like `Authorization: bearer cvx_anything`
+parsed as "a cvx_ key worth resolving" to one layer and "no key
+present" to the other, and `handleMcpRequest`'s `?? OPERATOR_AUTH`
+fallback upgraded that null into the **unscoped operator rail**. An
+anonymous caller with no account and no key could list, read, edit and
+permanently delete every user's private designs and spend the operator's
+AI provider keys. The code path dates from the v0.25 BYO-MCP change;
+both researchers reproduced the full chain end-to-end against the
+released images. The fix: the scheme is parsed in exactly ONE place
+(RFC 7235 case-insensitive), a cvx_ bearer that fails to parse as a key
+attempt is a hard 401 — never null — and the operator rail is granted
+ONLY when the presented bearer is the exact `CANVIX_MCP_TOKEN`
+(timing-safe compare). Correct side effect of the single parser: a
+lowercase `bearer cvx_<real>` now authenticates on the API-key routes
+instead of silently falling through to session auth. 10 new regression
+tests (the exploit shape end-to-end, the api-key decision matrix, the
+real-key and true-operator paths).
+
+**SVG export attribute breakout (medium) — GHSA-rwfv-fhhc-5r83,
+reported by @blissito.** Text content was XML-escaped, but dozens of
+attribute values (table `textColor`/`borderColor`, group `rotation`
+and every transform component, shape `stroke`/`fill`/`strokeWidth`,
+chart primitive fills…) were interpolated RAW — a value like
+`red"/><script>…</script><x a="` closed the attribute and injected
+script into the exported `.svg`, which executes when the file is opened
+in a browser or inlined into a page. `StickerElement.svg` had the same
+hole: the field travels inside the saved design, so "authored in-repo"
+was not a boundary. Fix: one choke point instead of chasing each line —
+the export serializes a deep-copied document walked by
+`sanitizeExportDocument`, stripping `"`, `<` and `>` from every string
+value except keys rendered through `esc()`/`safeHref()`/
+`sanitizePathData()`/`sanitizePluginSvg()` (fully neutralized downstream,
+and user text keeps its quotes, escaped); sticker markup now passes the
+same accept-or-reject sanitizer as plugin renderer output, with the
+emoji fallback on rejection. 6 new regression tests, including the
+reporter's three payloads.
+
+**CI: the Ctrl+S e2e assertion was a strict-mode landmine.** The
+"Design saved" toast assertion matched BOTH the Radix toast root (whose
+own text carries the hidden screen-reader "Notification" prefix) and
+the title div — a strict-mode violation that intermittently killed
+main's e2e runs since the Radix bump. Now matched with exact text, with
+the trap documented in the spec.
+
+Dependency wave, every PR re-verified against the npm↔bun lockfile
+drift guard: @babel/core, @babel/parser and @babel/generator 7.29.21,
+undici 6.29.2, cross-spawn 7.1.2, @opennextjs/cloudflare 1.21.2,
+next 16.5.3, and the 32-update dev-dependencies group. The two major
+bumps — TypeScript 7 (peer-range conflicts with the lint toolchain)
+and Prisma 8 (client generation removed entirely) — were declined with
+explanations on their PRs: both are real migrations, not version bumps.
+
+Tests: 16 new (10 MCP + 6 SVG export); full wall tsc 0 · eslint 0 ·
+2,027 unit tests / 145 files · production build clean.
+
 ### Release — v0.36.3: pasting pastes once, icon search stops rate-limiting itself, SVG uploads mean it (issues #158 + #159)
 
 Three fixes reported by **@JrekCO** in one day — thank you for the

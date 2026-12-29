@@ -8,7 +8,11 @@
 // mirroring Konva's algorithm.
 //
 // SECURITY: all text is XML-escaped; hrefs only allow data:/https?/;
-// no <script>, no event attributes, no foreignObject. Output is
+// no <script>, no event attributes, no foreignObject. Since
+// GHSA-rwfv-fhhc-5r83 every attribute value is ALSO stripped of
+// `"`, `<` and `>` at the export-time choke point
+// (sanitizeExportDocument) — no element field can close its
+// attribute and inject markup. Output is
 // safe to open in browsers and vector editors.
 // ─────────────────────────────────────────────────────────────
 
@@ -36,6 +40,7 @@ import { arcForCurve, embedLayout, frameClipPathD, hostOf, tableGeometry, youtub
 import { layoutRichLines, normalizeSpans } from '@/lib/rich-text'
 import type { PluginElement } from '@/lib/types'
 import { getRenderEntry, renderKey } from '@/lib/plugins/renderer-cache'
+import { sanitizePluginSvg } from '@/lib/plugins/sanitize-svg'
 import { isMaskShape, maskPolygon, polygonPoints as shapePolygonPoints, starPointsEx, ptsToSvg, scalePts, stretchPts } from '@/lib/shapes'
 import { fitFontSize } from '@/lib/text-fit'
 import { layoutListLines } from '@/lib/list-text'
@@ -596,16 +601,17 @@ ${filt.overlay}` : image
       const cx = sk.x + sk.width / 2
       const cy = sk.y + sk.height / 2
       // v0.22 sticker packs: authored vector stickers nest inline —
-      // the exported file stays vector (same approach as plugin SVGs)
+      // the exported file stays vector (same approach as plugin SVGs).
+      // GHSA-rwfv-fhhc-5r83: the svg field travels inside the saved
+      // design, so anyone who can write the document can set it — it
+      // gets the SAME accept-or-reject sanitizer as plugin renderer
+      // output; a rejection falls back to the emoji text path (never a
+      // broken export, never unsanitized markup).
       if (sk.svg) {
-        const open = /^<svg[^>]*>/.exec(sk.svg)
-        const end = sk.svg.lastIndexOf('</svg>')
-        if (open && end > open[0].length) {
-          const inner = sk.svg.slice(open[0].length, end)
-          const attrs = open[0]
-            .slice(4, -1)
-            .replace(/\s(?:x|y|width|height)\s*=\s*(?:"[^"]*"|'[^']*')/g, '')
-          return `  <svg${attrs} x="${sk.x}" y="${sk.y}" width="${sk.width}" height="${sk.height}"${opacityAttr(sk)}${transformBase ? ` transform="rotate(${sk.rotation} ${cx} ${cy})"` : ''}>${inner}</svg>`
+        const sanitized = sanitizePluginSvg(sk.svg)
+        const nested = sanitized.ok ? nestPluginSvg(sanitized.svg, sk.x, sk.y, sk.width, sk.height) : null
+        if (nested) {
+          return `  <g${transformBase ? ` transform="${transformBase.trim()}"` : ''}${opacityAttr(sk)}>${nested}</g>`
         }
       }
       return `  <text x="${cx}" y="${cy}" text-anchor="middle" dominant-baseline="central" font-size="${sk.fontSize}" font-family="'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji', sans-serif"${opacityAttr(sk)}${transformBase ? ` transform="rotate(${sk.rotation} ${cx} ${cy})"` : ''}>${esc(sk.char)}</text>`
@@ -804,30 +810,84 @@ function sanitizePathData(d: string): string {
 
 // ── page → SVG ───────────────────────────────────────────────
 
+// ── GHSA-rwfv-fhhc-5r83: attribute-value choke point ─────────
+// The serializers interpolate element fields (colours, font names,
+// numbers, transform components, chart primitive fills…) into
+// attributes RAW. A crafted document could close the attribute
+// with a `"` and inject markup (<script> et al.) into the exported
+// .svg, which then executes when the file is opened in a browser or
+// inlined into a page. Instead of chasing every interpolation, strip
+// the three characters that make a breakout possible — `"`, `<`,
+// `>` — from EVERY string value of the export-time copy, except keys
+// that are rendered through esc()/safeHref()/sanitizePathData()/
+// sanitizePluginSvg(): those are fully neutralized AND may
+// legitimately carry the characters (user text keeps its quotes,
+// escaped).
+
+/** Keys rendered through esc()/safeHref()/sanitizePathData()/
+ *  sanitizePluginSvg() — fully neutralized downstream, and their
+ *  values may legitimately contain quotes (user prose, URLs, path
+ *  data, vector markup). */
+const ATTR_SAFE_KEYS = new Set(['text', 'name', 'title', 'url', 'src', 'href', 'pathData', 'svg'])
+
+/** strip the attribute-breakout characters from a string value */
+function stripAttrBreakout(s: string): string {
+  return s.replace(/["<>]/g, '')
+}
+
+/** in-place walk of the export-time deep copy: every string value
+ *  (object properties AND bare array items) loses `"`, `<` and `>`
+ *  unless its key is exempt (rendered through esc()/safeHref/etc.). */
+function sanitizeExportDocument(node: unknown): void {
+  if (Array.isArray(node)) {
+    for (let i = 0; i < node.length; i += 1) {
+      const item = node[i]
+      if (typeof item === 'string') node[i] = stripAttrBreakout(item)
+      else sanitizeExportDocument(item)
+    }
+    return
+  }
+  if (!node || typeof node !== 'object') return
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (typeof value === 'string') {
+      if (!ATTR_SAFE_KEYS.has(key)) {
+        ;(node as Record<string, string>)[key] = stripAttrBreakout(value)
+      }
+    } else {
+      sanitizeExportDocument(value)
+    }
+  }
+}
+
 /** Serialize one page to a standalone SVG document string. */
 export function exportPageToSVG(page: PageData, designWidth: number, designHeight: number): string {
   refCounter = 0
+  // GHSA-rwfv-fhhc-5r83: serialize a SANITIZED deep copy — attribute
+  // values can never close their quotes, and the walk can never
+  // mutate the live editor document.
+  const doc: PageData = JSON.parse(JSON.stringify(page))
+  sanitizeExportDocument(doc)
   const ctx: SvgContext = { defs: [] }
   // v0.18 (Wave 3): per-page size override (falls back to the design size
   // for every pre-v0.18 document — pageSize validates + clamps)
-  const { width: W, height: H } = pageSize(page, designWidth, designHeight)
+  const { width: W, height: H } = pageSize(doc, designWidth, designHeight)
 
   // background
   let bgOut = ''
-  if (page.background.type === 'solid') {
-    bgOut = `  <rect width="${W}" height="${H}" fill="${esc(page.background.color)}" />`
-  } else if (page.background.type === 'gradient') {
+  if (doc.background.type === 'solid') {
+    bgOut = `  <rect width="${W}" height="${H}" fill="${esc(doc.background.color)}" />`
+  } else if (doc.background.type === 'gradient') {
     const bgGrad: GradientFill = {
       type: 'linear',
-      from: page.background.from,
-      to: page.background.to,
-      angle: page.background.angle,
+      from: doc.background.from,
+      to: doc.background.to,
+      angle: doc.background.angle,
     }
     const fill = gradientRefFor({ fillGradient: bgGrad, width: W, height: H }, ctx)
     bgOut = `  <rect width="${W}" height="${H}" fill="${fill}" />`
   }
 
-  const elements = page.elements
+  const elements = doc.elements
     .map((el) => serializeElement(el, ctx))
     .filter(Boolean)
     .join('\n')

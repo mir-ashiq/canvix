@@ -93,10 +93,19 @@ export interface McpAuth {
   username?: string
 }
 
+/** Bearer token from the Authorization header — the scheme is
+ *  case-insensitive (RFC 7235) and parsed in EXACTLY ONE place for
+ *  both auth rails, so they can never disagree about what was
+ *  presented (the root cause of GHSA-mv4r-x877-x57f /
+ *  GHSA-2265-3m6c-5p2r). */
+function bearerToken(req: NextRequest): string | null {
+  const match = /^Bearer\s+(.+)$/i.exec((req.headers.get('authorization') ?? '').trim())
+  return match ? match[1].trim() : null
+}
+
 export function checkAuth(req: NextRequest): JsonRpcResponse | null {
   const expected = process.env.CANVIX_MCP_TOKEN ?? ''
-  const header = req.headers.get('authorization') ?? ''
-  const bearer = header.replace(/^Bearer\s+/i, '').trim()
+  const bearer = bearerToken(req) ?? ''
   if (expected) {
     if (tokenMatches(expected, bearer)) return originGuard(req)
   } else if (!bearer) {
@@ -111,8 +120,9 @@ export function checkAuth(req: NextRequest): JsonRpcResponse | null {
     }
   }
   // no operator token (or it didn't match) — fall through to the
-  // user rail; a bad operator token that is also not a cvx_ key is
-  // simply an auth failure below.
+  // user rail; a cvx_ bearer is resolved (and rejected if bogus) in
+  // resolveMcpAuth — a case-variant scheme is parsed identically
+  // there, so it can never be laundered into the operator rail.
   if (bearer.startsWith('cvx_')) return null // resolved asynchronously in resolveMcpAuth
   if (expected) {
     return {
@@ -164,11 +174,21 @@ function originGuard(req: NextRequest): JsonRpcResponse | null {
  * already handled synchronously). Errors surface as a JsonRpcResponse.
  */
 export async function resolveMcpAuth(req: NextRequest): Promise<McpAuth | JsonRpcResponse | null> {
-  const header = req.headers.get('authorization') ?? ''
-  const bearer = header.replace(/^Bearer\s+/i, '').trim()
-  if (!bearer.startsWith('cvx_')) return null // operator rail — nothing to resolve
+  const bearer = bearerToken(req)
+  if (!bearer || !bearer.startsWith('cvx_')) return null // operator rail — nothing to resolve
   const auth = await authenticateApiKey(req, db)
-  if (!auth) return null
+  if (!auth) {
+    // A cvx_ bearer was presented but could not even be parsed as a
+    // key attempt (non-canonical scheme etc.). NEVER fall back to the
+    // operator rail from here — a failed or ambiguous user-rail
+    // resolution must be a hard 401 (GHSA-mv4r-x877-x57f,
+    // GHSA-2265-3m6c-5p2r).
+    return {
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: UNAUTHORIZED, message: 'Malformed API key (expected "Authorization: Bearer cvx_…")' },
+    }
+  }
   if (!auth.ok) {
     return {
       jsonrpc: '2.0',
@@ -414,7 +434,25 @@ export async function handleMcpRequest(req: NextRequest): Promise<McpOutcome> {
   if (userAuth && 'error' in userAuth && typeof (userAuth as JsonRpcResponse).error?.code === 'number') {
     return { status: 401, body: userAuth as JsonRpcResponse }
   }
-  return handleMcpText(text, req, (userAuth as McpAuth | null) ?? OPERATOR_AUTH)
+  if (userAuth) return handleMcpText(text, req, userAuth as McpAuth)
+  // No user credential resolved. The unscoped operator rail applies
+  // ONLY when the caller presented the exact CANVIX_MCP_TOKEN — never
+  // by default. Before GHSA-mv4r-x877-x57f / GHSA-2265-3m6c-5p2r this
+  // `?? OPERATOR_AUTH` fallback upgraded a failed user-rail parse
+  // (e.g. a case-variant "bearer cvx_x") into full operator access.
+  const expected = process.env.CANVIX_MCP_TOKEN ?? ''
+  const bearer = bearerToken(req)
+  if (!expected || !bearer || !tokenMatches(expected, bearer)) {
+    return {
+      status: 401,
+      body: errorResponse(
+        null,
+        UNAUTHORIZED,
+        'Unauthorized — send "Authorization: Bearer <CANVIX_MCP_TOKEN>" (or a cvx_… API key with the mcp scope).'
+      ),
+    }
+  }
+  return handleMcpText(text, req, OPERATOR_AUTH)
 }
 
 /** Rate limit for the MCP endpoint (per IP, generous — agents batch). */

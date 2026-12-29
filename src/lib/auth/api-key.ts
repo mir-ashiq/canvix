@@ -89,8 +89,13 @@ export async function authenticateApiKey(
   db: { apiKey: { findUnique: (a: { where: { id: string }; include: { user: boolean } }) => Promise<null | { id: string; user: { id: string; username: string } | null; scopes: string; expiresAt: Date | null; revokedAt: Date | null }> } }
 ): Promise<ApiKeyAuthResult | ApiKeyAuthError | null> {
   const header = req.headers.get('authorization') ?? ''
-  if (!header.startsWith('Bearer ')) return null
-  const token = header.slice(7).trim()
+  // RFC 7235: the auth-scheme is case-insensitive. Parsing it leniently
+  // HERE is what lets resolveMcpAuth reject bogus cvx_ bearers as
+  // ERRORS instead of "no key present" (GHSA-mv4r-x877-x57f,
+  // GHSA-2265-3m6c-5p2r): both MCP auth rails must agree on the parse.
+  const match = /^Bearer\s+(.+)$/i.exec(header.trim())
+  if (!match) return null
+  const token = match[1].trim()
   if (!token.startsWith(API_KEY_PREFIX)) {
     return { ok: false, status: 401, code: 'invalid_key', message: 'Malformed API key (expected cvx_… bearer token)' }
   }

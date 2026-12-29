@@ -168,4 +168,27 @@ describe('authenticateApiKey', () => {
     const r = await authenticateApiKey(reqWith(`Bearer ${t}`) as never, db)
     expect(r).toMatchObject({ ok: false, status: 500, code: 'key_scope_error' })
   })
+
+  // ── GHSA-mv4r-x877-x57f / GHSA-2265-3m6c-5p2r regression rows ──
+  // The scheme parse is case-insensitive (RFC 7235) so the MCP user
+  // rail and this function can never disagree about what was
+  // presented — a case-variant "bearer cvx_…" used to parse here as
+  // null ("no key") while the MCP rail stripped the scheme leniently,
+  // which downstream upgraded the request to the operator rail.
+  it('RFC 7235: the scheme is case-insensitive — a lowercase bearer cvx_ key authenticates', async () => {
+    const t = newApiKeyValue()
+    const db = fakeDb({ [apiKeyIdFor(t)]: row({ scopes: 'mcp' }) })
+    const r = await authenticateApiKey(reqWith(`bearer ${t}`) as never, db)
+    expect(r).toMatchObject({ ok: true, user: { id: 'u1', username: 'alice' } })
+  })
+
+  it('a bogus lowercase bearer cvx_ token is a 401 ERROR, never null (the exploit shape)', async () => {
+    const r = await authenticateApiKey(reqWith('bearer cvx_anything') as never, fakeDb({}))
+    expect(r).toMatchObject({ ok: false, status: 401, code: 'invalid_key' })
+  })
+
+  it('non-Bearer schemes still mean "no key present" (null)', async () => {
+    expect(await authenticateApiKey(reqWith('Basic cvx_x') as never, fakeDb({}))).toBeNull()
+    expect(await authenticateApiKey(reqWith('BEARER') as never, fakeDb({}))).toBeNull()
+  })
 })

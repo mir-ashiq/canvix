@@ -104,10 +104,13 @@ test.describe('admin logs view (A3)', () => {
     await expect(page.getByText('rate limited by upstream').first()).toBeVisible()
     await expect(page.getByText('429 · rate limit').first()).toBeVisible()
 
-    // counts strip: 2 calls, 1 error from our probe rows (other rows
-    // may exist; assert at least our contribution)
-    const calls = await page.getByText(/\d+ calls/).first().textContent()
-    expect(Number(calls?.match(/\d+/)?.[0] ?? 0)).toBeGreaterThanOrEqual(2)
+    // counts strip (strategy sprint W10: "N attempted · M failed · X not
+    // configured" — real failures separated from config states): our two
+    // probe rows contribute at least 2 attempted and 1 failed
+    const attempted = await page.getByText(/\d+ attempted/).first().textContent()
+    expect(Number(attempted?.match(/\d+/)?.[0] ?? 0)).toBeGreaterThanOrEqual(2)
+    const failed = await page.getByText(/\d+ failed/).first().textContent()
+    expect(Number(failed?.match(/\d+/)?.[0] ?? 0)).toBeGreaterThanOrEqual(1)
 
     // errors-only filter drops the ok row's provider line
     await page.getByRole('combobox').nth(2).selectOption('errors')

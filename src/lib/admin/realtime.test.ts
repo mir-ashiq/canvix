@@ -4,7 +4,7 @@
 // no fake timers are needed.
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { recordLiveRequest, recordLiveAi, liveSnapshot, resetRealtime } from './realtime'
+import { recordLiveRequest, recordLiveAi, recordLiveAiRetry, liveSnapshot, resetRealtime } from './realtime'
 
 const T0 = 1_700_000_000_000 // an arbitrary epoch ms on a minute boundary
 const min = (n: number) => T0 + n * 60_000
@@ -112,6 +112,19 @@ describe('recordLiveAi (v0.16.2 A2)', () => {
     expect(snap.window5m.aiOk).toBe(2)
     // aged out
     expect(liveSnapshot(min(6)).window5m.aiCalls).toBe(0)
+  })
+
+  it('W11: recordLiveAiRetry counts transient retries separately from calls', () => {
+    recordLiveAi('assistant', true, min(0))
+    recordLiveAiRetry('assistant', min(0))
+    recordLiveAiRetry('assistant', min(0))
+    recordLiveAiRetry('assistant', min(1))
+    const snap = liveSnapshot(min(2))
+    expect(snap.window5m.aiCalls).toBe(1)
+    expect(snap.window5m.aiOk).toBe(1)
+    expect(snap.window5m.aiRetries).toBe(3)
+    // aged out with the same window
+    expect(liveSnapshot(min(6)).window5m.aiRetries).toBe(0)
   })
 })
 

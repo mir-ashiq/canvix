@@ -31,6 +31,8 @@ interface RealtimeView {
     p95Ms: number | null
     aiCalls: number
     aiOk: number
+    /** W11: transient AI retries/failovers in the window */
+    aiRetries: number
   }
   topRoutes: { route: string; hits: number }[]
 }
@@ -211,6 +213,11 @@ export function AdminRealtime() {
                   ? `${fmt(data.window5m.aiOk)} ok · ${fmt(Math.max(0, data.window5m.aiCalls - data.window5m.aiOk))} failed`
                   : 'recent requests'}
               </p>
+              {data.window5m.aiRetries > 0 && (
+                <p className="text-[11px] text-muted-foreground">
+                  {fmt(data.window5m.aiRetries)} {data.window5m.aiRetries === 1 ? 'transient retry' : 'transient retries'} · provider failover absorbed
+                </p>
+              )}
             </div>
           </div>
 

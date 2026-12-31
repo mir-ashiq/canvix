@@ -31,10 +31,14 @@ interface AiLogRow {
   status: number | null
   durationMs: number | null
   error: string | null
+  /** W10: the classified outcome bucket (null on legacy rows) */
+  bucket?: string | null
+  reason?: string | null
 }
 interface AiLogCounts {
   total: number
   errors: number
+  notConfigured: number
   byFeature: Record<string, { calls: number; errors: number }>
 }
 interface SlotView {
@@ -93,12 +97,17 @@ function fmtMs(ms: number | null): string {
   return `${(ms / 1000).toFixed(1)} s`
 }
 
-/** Status chip: 2xx green, 4xx amber, 5xx/none red for AI rows. */
-function StatusChip({ ok, status }: { ok: boolean; status: number | null }) {
+/** Status chip: bucket-aware when the row carries one (W10) — config
+ * states render as their own state, not as failures; 2xx green, 4xx
+ * amber, 5xx/none red otherwise. */
+function StatusChip({ ok, status, bucket }: { ok: boolean; status: number | null; bucket?: string | null }) {
+  if (bucket === 'unconfigured') return <Chip tone="warn">not configured</Chip>
+  if (bucket === 'feature_disabled') return <Chip tone="warn">disabled by admin</Chip>
+  if (bucket === 'aborted') return <Chip tone="warn">cancelled</Chip>
   if (ok) return <Chip tone="good">{status ?? 'ok'}</Chip>
-  if (status === 429) return <Chip tone="bad">429 · rate limit</Chip>
-  if (status === 403) return <Chip tone="bad">403 · rejected</Chip>
-  if (status === 503) return <Chip tone="bad">503 · unconfigured</Chip>
+  if (status === 429 || bucket === 'rate_limited') return <Chip tone="bad">429 · rate limit</Chip>
+  if (status === 403 || bucket === 'user_error') return <Chip tone="bad">{status ?? '4xx'} · rejected</Chip>
+  if (status === 503) return <Chip tone="bad">503 · unavailable</Chip>
   return <Chip tone="bad">{status ?? 'failed'}</Chip>
 }
 
@@ -271,10 +280,13 @@ export function AdminLogs() {
         right={
           counts ? (
             <div className="flex flex-wrap items-center gap-2">
-              <Chip>{counts.total} calls</Chip>
+              <Chip>{counts.total} attempted</Chip>
               <Chip tone={counts.errors > 0 ? 'bad' : 'good'}>
-                {counts.errors} errors · {errorRate}%
+                {counts.errors} failed · {errorRate}%
               </Chip>
+              {counts.notConfigured > 0 && (
+                <Chip tone="warn">{counts.notConfigured} not configured</Chip>
+              )}
             </div>
           ) : undefined
         }
@@ -365,7 +377,7 @@ export function AdminLogs() {
                     {r.model ? <span className="text-muted-foreground"> · {r.model}</span> : null}
                   </td>
                   <td className="py-2 pr-3">
-                    <StatusChip ok={r.ok} status={r.status} />
+                    <StatusChip ok={r.ok} status={r.status} bucket={r.bucket} />
                   </td>
                   <td className="whitespace-nowrap py-2 pr-3 text-xs tabular-nums text-muted-foreground">
                     {fmtMs(r.durationMs)}

@@ -269,6 +269,10 @@ function toolsList(msg: JsonRpcRequest, tools: ToolDef[]): JsonRpcResponse {
         name: t.name,
         description: t.description,
         inputSchema: t.inputSchema,
+        // H8 (MCP ergonomics audit): annotations were never emitted —
+        // clients had no readOnlyHint/destructiveHint to key confirmations
+        // or UI affordances on. Omitted entirely when a tool has none.
+        ...(t.annotations ? { annotations: t.annotations } : {}),
       })),
     },
   }

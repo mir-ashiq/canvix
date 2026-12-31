@@ -13,6 +13,7 @@ import {
   type StoredModels,
 } from '@/lib/admin/config'
 import { recordLiveAi } from '@/lib/admin/realtime'
+import { classifyFailure } from './failure-classifier'
 
 /**
  * Canvix AI provider abstraction (v0.5, multi-provider since v0.16.2 A2).
@@ -594,12 +595,16 @@ export function rateLimit(feature: string, req: Pick<NextRequest, 'headers'>, li
 
 // ── usage accounting (best-effort, never blocks a request) ──
 
-/** Telemetry detail attached to one AI request row (v0.16.3 A3). */
+/** Telemetry detail attached to one AI request row (v0.16.3 A3).
+ * W1 (strategy sprint): `err` lets the classifier see Error names and
+ * `cause.code` (network vs timeout vs code bug) without changing the
+ * persisted, scrubbed `error` text. */
 export interface UsageDetail {
   model?: string
   status?: number
   durationMs?: number
   error?: string
+  err?: unknown
 }
 
 export async function recordUsage(
@@ -608,8 +613,21 @@ export async function recordUsage(
   ok: boolean,
   detail: UsageDetail = {}
 ): Promise<void> {
-  // live console counters first — pure in-memory, synchronous, cannot throw
-  recordLiveAi(feature, ok)
+  // W1: classify the outcome once, here — the live counters and the
+  // durable row both see the SAME verdict, so an unconfigured 503 no
+  // longer counts as an AI failure anywhere (config state, not a
+  // failed attempt).
+  const { bucket, reason, countsAsFailure } = classifyFailure({
+    ok,
+    status: detail.status,
+    error: detail.error,
+    provider,
+    err: detail.err,
+  })
+  // live console counters first — pure in-memory, synchronous, cannot throw.
+  // countsAsFailure (not `ok`): successes, config states and client cancels
+  // count as non-failures in the live tiles.
+  recordLiveAi(feature, !countsAsFailure)
   try {
     const { db } = await import('@/lib/db')
     await db.aIUsage.create({
@@ -617,6 +635,8 @@ export async function recordUsage(
         feature,
         provider,
         ok,
+        bucket,
+        reason,
         ...(detail.model !== undefined ? { model: detail.model } : {}),
         ...(detail.status !== undefined ? { status: detail.status } : {}),
         ...(detail.durationMs !== undefined ? { durationMs: detail.durationMs } : {}),
@@ -738,8 +758,14 @@ export async function withProvider(
   // v0.16 (A1): per-feature kill switch from the admin console. Checked
   // before the abuse guard, rate limiting and any provider work — a
   // disabled feature costs nothing and answers like an unconfigured one.
+  // W4: the exit is now RECORDED as its own config state (feature_disabled
+  // bucket, countsAsFailure=false) instead of vanishing from telemetry.
   const flag = FEATURE_FLAGS[feature]
   if (flag && !(await aiFeatureEnabled(flag))) {
+    void recordUsage(feature, 'feature-disabled', false, {
+      status: 503,
+      error: 'This AI feature is disabled by the administrator.',
+    })
     return NextResponse.json(FEATURE_DISABLED, { status: 503 })
   }
   // v0.9.2 abuse guard: every AI route is only ever called by the app's own
@@ -751,6 +777,14 @@ export async function withProvider(
   }
   const rl = rateLimit(feature, req, limits.limit, limits.windowSec)
   if (!rl.ok) {
+    // W4: a local rate-limit exit is the caller's own throttle, not a
+    // provider failure — recorded (bucket rate_limited, reason
+    // local_rate_limited) so the operator can see their own limiter
+    // firing, but NOT counted in the AI failure rate.
+    void recordUsage(feature, 'local-rate-limit', false, {
+      status: 429,
+      error: `Too many ${feature} requests — try again in ${rl.retryAfterSec}s.`,
+    })
     return NextResponse.json(
       { error: `Too many ${feature} requests — try again in ${rl.retryAfterSec}s.` },
       { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec) } }
@@ -762,13 +796,26 @@ export async function withProvider(
   const user = await import('@/lib/auth/session').then((m) => m.getSessionUser(req))
   const resolved = await resolveSlotForUser(slot, user?.id ?? null)
   let ctx: ProviderContext | null = null
+  let constructionError: unknown = null
   if (resolved) {
     try {
       const zai = await makeClient(resolved.baseUrl, resolved.apiKey, resolved.headers)
       ctx = { zai, model: resolved.model, label: resolved.label, source: resolved.source }
     } catch (err) {
+      // W5: keep the console.error, but remember the throw — a configured
+      // provider whose CLIENT CONSTRUCTION failed is a Canvix-side bug
+      // (code_bug bucket), NOT "no provider configured".
+      constructionError = err
       console.error(`[ai] provider initialization failed (${slot}${user ? `, user ${user.username}` : ''})`, err)
     }
+  }
+  if (constructionError) {
+    void recordUsage(feature, resolved!.label ?? resolved!.source ?? slot, false, {
+      status: 503,
+      error: 'provider client initialization failed on the server',
+      err: constructionError,
+    })
+    return providerUnavailable(NextResponse.json({}))
   }
   if (!ctx) {
     await recordUsage(feature, `no-provider (${slot})`, false, {
@@ -780,7 +827,11 @@ export async function withProvider(
   try {
     const started = Date.now()
     const out = await fn(ctx)
-    void recordUsage(feature, ctx.label ?? ctx.source ?? slot, true, {
+    // W2: make `ok` truthful — a handler that RETURNS a 4xx/5xx response
+    // (unparseable AI reply → 502/422) used to be logged as a success.
+    // The classifier labels the row (schema_failure / rate_limited / ok).
+    const succeeded = out.status < 400
+    void recordUsage(feature, ctx.label ?? ctx.source ?? slot, succeeded, {
       model: ctx.model,
       status: out.status,
       durationMs: Date.now() - started,
@@ -789,11 +840,15 @@ export async function withProvider(
   } catch (err) {
     console.error(`[ai/${feature}]`, err)
     const info = describeProviderError(err)
+    // W3: pass the thrown value too — Error.name and cause.code let the
+    // classifier tell network transport failures from Canvix bugs; the
+    // persisted text stays the scrubbed one.
     void recordUsage(feature, ctx.label ?? ctx.source ?? slot, false, {
       model: ctx.model,
       status: info.status ?? 502,
       durationMs: undefined,
       error: info.message,
+      err,
     })
     // v0.16.3 (A3): the 502 body now carries the scrubbed reason — the
     // admin Logs view shows the same string, and end users finally see

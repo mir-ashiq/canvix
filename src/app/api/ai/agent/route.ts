@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server'
-import { withProvider } from '@/lib/ai/provider'
+import { withProvider, recordUsage } from '@/lib/ai/provider'
+import { recordLiveAiRetry } from '@/lib/admin/realtime'
 import { withLogging } from '@/lib/observability'
 import {
   AGENT_PROTOCOL_VERSION,
@@ -329,12 +330,20 @@ async function __canvix_post(req: NextRequest) {
     // report nothing). Surfaced in the run's final usage event.
     let promptTokens = 0
     let completionTokens = 0
+    // W6: the label the stream's terminal accounting row is written under —
+    // the PRIMARY target withProvider resolved (the same one the stream's
+    // success row uses, so a mid-stream failure lands on the same provider).
+    const runProviderLabel = primary.key
     const chat = async (msgs: { role: 'system' | 'user' | 'assistant'; content: string }[]) => {
       const text = await chatResilient(
         chatTargets.map((t) => ({ key: t.key, fn: () => callOnce(t, msgs) })),
         {
           attempts: 3,
           onRetry: (attempt, err, delay) => {
+            // W11: transient-failure visibility — a counter, not an
+            // AIUsage row (the successful attempt is recorded once; the
+            // retries are a reliability signal for the live console).
+            recordLiveAiRetry('assistant')
             console.warn(`[ai/agent] transient provider failure (attempt ${attempt}), ${delay}ms backoff: ${String((err as Error)?.message ?? err).slice(0, 120)}`)
           },
         },
@@ -781,10 +790,21 @@ async function __canvix_post(req: NextRequest) {
             }
           }
         } catch (err) {
+          // W6: the SSE stream is detached from withProvider's accounting
+          // the moment the 200 Response is returned — a mid-stream failure
+          // (provider throw after the headers went out) used to leave the
+          // run logged as a success. Write the terminal row here, classified
+          // by the shared taxonomy (likely schema_failure / network / timeout).
+          const message = `Agent run failed: ${err instanceof Error ? err.message.slice(0, 200) : 'unknown error'}.`
+          void recordUsage('assistant', runProviderLabel, false, {
+            status: 502,
+            error: message,
+            err,
+          }).catch(() => undefined)
           emit({
             v: AGENT_PROTOCOL_VERSION,
             type: 'error',
-            message: `Agent run failed: ${err instanceof Error ? err.message.slice(0, 200) : 'unknown error'}.`,
+            message,
           })
         } finally {
           closed = true

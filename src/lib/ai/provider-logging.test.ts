@@ -43,6 +43,7 @@ vi.mock('z-ai-web-dev-sdk', () => ({
 
 import { NextRequest, NextResponse } from 'next/server'
 import { describeProviderError, scrubErrorText, withProvider } from './provider'
+import { classifyFailure } from './failure-classifier'
 
 function sameOriginPost(url: string): NextRequest {
   return new NextRequest(`http://canvix.test${url}`, {
@@ -166,5 +167,75 @@ describe('withProvider request logging (A3)', () => {
     expect(row.status).toBe(503)
     expect(row.provider).toBe('no-provider (image)')
     expect(row.error).toContain('image')
+    // W1: the config state is classified on the row — it is NOT a failure
+    expect(row.bucket).toBe('unconfigured')
+    expect(row.reason).toBe('no_provider_label')
+  })
+})
+
+// ── W1/W2/W4 (strategy sprint): failure taxonomy at the accounting layer ──
+describe('withProvider outcome buckets (W1/W2/W4)', () => {
+  it('W1: a success row carries bucket "ok" with the status reason', async () => {
+    await withProvider('write', sameOriginPost('/api/ai/write'), { limit: 5, windowSec: 60 }, async () =>
+      NextResponse.json({ ok: true }))
+    await flush()
+    const row = dbMock.aIUsage.create.mock.calls[0][0].data
+    expect(row.bucket).toBe('ok')
+    expect(row.reason).toBe('http_200')
+  })
+
+  it('W2: a handler that RETURNS a 422 is no longer logged as a success', async () => {
+    await withProvider('write', sameOriginPost('/api/ai/write'), { limit: 5, windowSec: 60 }, async () =>
+      NextResponse.json({ error: 'The AI reply was not parseable JSON.' }, { status: 422 }))
+    await flush()
+    const row = dbMock.aIUsage.create.mock.calls[0][0].data
+    expect(row.ok).toBe(false)
+    expect(row.status).toBe(422)
+    // 4xx from the provider side is a rejection (user_error) — the point
+    // of W2 is that it stops being an ok:true row at all
+    expect(row.bucket).toBe('user_error')
+    expect(['user_error', 'schema_failure']).toContain(row.bucket)
+  })
+
+  it('W2: a handler-returned 429 lands in the rate_limited bucket', async () => {
+    await withProvider('write', sameOriginPost('/api/ai/write'), { limit: 5, windowSec: 60 }, async () =>
+      NextResponse.json({ error: 'slow down' }, { status: 429 }))
+    await flush()
+    const row = dbMock.aIUsage.create.mock.calls[0][0].data
+    expect(row.ok).toBe(false)
+    expect(row.bucket).toBe('rate_limited')
+  })
+
+  it('W4: the LOCAL rate limiter exit is recorded but NOT counted as a provider failure', async () => {
+    // limit 1 per window — the second same-origin POST trips the limiter
+    await withProvider('write', sameOriginPost('/api/ai/write'), { limit: 1, windowSec: 60 }, async () =>
+      NextResponse.json({ ok: true }))
+    const res2 = await withProvider('write', sameOriginPost('/api/ai/write'), { limit: 1, windowSec: 60 }, async () =>
+      NextResponse.json({ ok: true }))
+    expect(res2.status).toBe(429)
+    await flush()
+    const limiterRow = dbMock.aIUsage.create.mock.calls
+      .map((c) => c[0].data as { provider: string; bucket: string; reason: string; ok: boolean })
+      .find((d) => d.provider === 'local-rate-limit')
+    expect(limiterRow).toBeDefined()
+    expect(limiterRow!.bucket).toBe('rate_limited')
+    expect(limiterRow!.reason).toBe('local_rate_limited')
+    // the classifier keeps it OUT of the failure rate
+    expect(classifyFailure({ ok: false, status: 429, provider: 'local-rate-limit' }).countsAsFailure).toBe(false)
+  })
+
+  it('W3: a thrown TypeError with a network cause is classified network, not code_bug', async () => {
+    const connRefused = new TypeError('fetch failed')
+    ;(connRefused as unknown as { cause: { code: string } }).cause = { code: 'ECONNREFUSED' }
+    chatCreate.mockRejectedValueOnce(connRefused)
+    await withProvider('image', sameOriginPost('/api/ai/image'), { limit: 5, windowSec: 60 }, async (ctx) => {
+      await ctx.zai.chat.completions.create({ messages: [{ role: 'user', content: 'hi' }] })
+      return NextResponse.json({})
+    })
+    await flush()
+    const row = dbMock.aIUsage.create.mock.calls[0][0].data
+    expect(row.ok).toBe(false)
+    expect(row.bucket).toBe('network')
+    expect(row.reason).toBe('econnrefused')
   })
 })

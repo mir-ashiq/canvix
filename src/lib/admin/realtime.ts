@@ -45,6 +45,8 @@ interface SecondBucket {
 interface AiMinute {
   calls: number
   ok: number
+  /** W11: transient retries/failovers — a reliability signal, not failures */
+  retries?: number
 }
 
 const bootAt = Date.now()
@@ -172,6 +174,22 @@ export function recordLiveAi(feature: string, ok: boolean, now: number = Date.no
   void feature // feature-level live split is a future knob; totals for now
 }
 
+/** W11 (strategy sprint): record one transient AI retry/failover — a
+ *  counter, NOT an AIUsage row. The successful attempt is accounted
+ *  once by recordUsage; retries are the reliability signal that used
+ *  to be invisible (only console.warn knew they happened). */
+export function recordLiveAiRetry(feature: string, now: number = Date.now()): void {
+  if (disabled()) return
+  void feature // feature-level split is a future knob; totals for now
+  const minute = Math.floor(now / 60_000)
+  let bucket = aiMinutes.get(minute)
+  if (!bucket) {
+    bucket = { calls: 0, ok: 0 }
+    aiMinutes.set(minute, bucket)
+  }
+  bucket.retries = (bucket.retries ?? 0) + 1
+}
+
 function percentile(sorted: number[], p: number): number | null {
   if (!sorted.length) return null
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor(p * (sorted.length - 1))))
@@ -192,6 +210,8 @@ export interface LiveSnapshot {
     p95Ms: number | null
     aiCalls: number
     aiOk: number
+    /** W11: transient AI retries/failovers in the window (reliability signal) */
+    aiRetries: number
   }
   topRoutes: { route: string; hits: number }[]
 }
@@ -220,10 +240,12 @@ export function liveSnapshot(now: number = Date.now()): LiveSnapshot {
   }
   let aiCalls = 0
   let aiOk = 0
+  let aiRetries = 0
   for (const [m, b] of aiMinutes) {
     if (m <= minuteCutoff) continue
     aiCalls += b.calls
     aiOk += b.ok
+    aiRetries += b.retries ?? 0
   }
   const sorted = [...latencies].sort((a, b) => a - b)
   const topRoutes = [...routes.entries()]
@@ -249,6 +271,7 @@ export function liveSnapshot(now: number = Date.now()): LiveSnapshot {
       p95Ms: percentile(sorted, 0.95),
       aiCalls,
       aiOk,
+      aiRetries,
     },
     topRoutes,
   }

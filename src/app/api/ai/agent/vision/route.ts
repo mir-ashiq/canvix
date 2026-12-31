@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getClientForSlotForUser } from '@/lib/ai/provider'
+import { getClientForSlotForUser, recordUsage } from '@/lib/ai/provider'
 import { withLogging } from '@/lib/observability'
 import { getSessionUser } from '@/lib/auth/session'
 import { critiqueWithVision } from '@/lib/agent/vision'
@@ -59,6 +59,13 @@ async function __canvix_post(req: NextRequest) {
     vision = null
   }
   if (!vision) {
+    // W7: the unconfigured exit is a CONFIG STATE, not a failure —
+    // recorded (bucket unconfigured, excluded from failure rates)
+    // instead of vanishing from telemetry entirely.
+    void recordUsage('vision_ground', 'no-provider (vision)', false, {
+      status: 503,
+      error: 'no vision provider configured for the vision slot',
+    })
     return NextResponse.json(
       {
         available: false,
@@ -79,11 +86,27 @@ async function __canvix_post(req: NextRequest) {
       model: vision.model,
     })
     if (!result) {
+      // W7: the provider answered but the reply was unusable — a REAL
+      // failure (schema_failure bucket) that used to go unrecorded.
+      void recordUsage('vision_ground', vision.label ?? vision.source ?? 'vision', false, {
+        model: vision.model,
+        status: 502,
+        error: 'The vision reply was not parseable JSON.',
+      })
       return NextResponse.json({ error: 'The vision model returned no parseable critique.' }, { status: 502 })
     }
+    void recordUsage('vision_ground', vision.label ?? vision.source ?? 'vision', true, {
+      model: vision.model,
+    })
     return NextResponse.json({ available: true, findings: result.findings.slice(0, 12), overall: result.note })
   } catch (err) {
     const message = err instanceof Error ? err.message.slice(0, 150) : 'vision call failed'
+    void recordUsage('vision_ground', vision.label ?? vision.source ?? 'vision', false, {
+      model: vision.model,
+      status: 502,
+      error: `Visual critique failed: ${message}`,
+      err,
+    })
     return NextResponse.json({ error: `Visual critique failed: ${message}` }, { status: 502 })
   }
 }

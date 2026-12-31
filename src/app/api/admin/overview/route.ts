@@ -27,6 +27,9 @@ interface RawAiDayRow {
   day: Date
   n: number
   ok: number
+  /** W10: taxonomy-aware counts — real failures vs config states */
+  failed: number
+  notConfigured: number
 }
 
 async function __canvix_get(req: NextRequest) {
@@ -75,13 +78,19 @@ async function __canvix_get(req: NextRequest) {
         WHERE "createdAt" >= ${since} GROUP BY 1 ORDER BY 1`,
       db.$queryRaw<RawAiDayRow[]>`
         SELECT date_trunc('day', "createdAt") AS day, COUNT(*)::int AS n,
-          COUNT(*) FILTER (WHERE "ok")::int AS ok
+          COUNT(*) FILTER (WHERE "ok")::int AS ok,
+          -- W10: real failures exclude config states (bucket NULL = legacy
+          -- rows without a verdict: counted as failures, the old behavior)
+          COUNT(*) FILTER (WHERE "ok" = false AND ("bucket" IS NULL OR "bucket" NOT IN ('unconfigured','feature_disabled','aborted')))::int AS failed,
+          COUNT(*) FILTER (WHERE "bucket" IN ('unconfigured','feature_disabled'))::int AS "notConfigured"
         FROM "AIUsage" WHERE "createdAt" >= ${since} GROUP BY 1 ORDER BY 1`,
       db.$queryRaw<{ route: string; method: string; hits: number }[]>`
         SELECT "route", "method", SUM("hits")::int AS hits FROM "TrafficStat"
         WHERE "day" >= ${since7} GROUP BY "route", "method" ORDER BY 3 DESC LIMIT 10`,
-      db.$queryRaw<{ feature: string; n: number; ok: number }[]>`
-        SELECT "feature", COUNT(*)::int AS n, COUNT(*) FILTER (WHERE "ok")::int AS ok
+      db.$queryRaw<{ feature: string; n: number; ok: number; failed: number; notConfigured: number }[]>`
+        SELECT "feature", COUNT(*)::int AS n, COUNT(*) FILTER (WHERE "ok")::int AS ok,
+          COUNT(*) FILTER (WHERE "ok" = false AND ("bucket" IS NULL OR "bucket" NOT IN ('unconfigured','feature_disabled','aborted')))::int AS failed,
+          COUNT(*) FILTER (WHERE "bucket" IN ('unconfigured','feature_disabled'))::int AS "notConfigured"
         FROM "AIUsage" WHERE "createdAt" >= ${since7} GROUP BY "feature" ORDER BY 2 DESC`,
       db.user.findMany({
         orderBy: { createdAt: 'desc' },
@@ -111,10 +120,17 @@ async function __canvix_get(req: NextRequest) {
     const signups: DayPoint[] = fillDays(signupRows.map((r) => [dayKey(new Date(r.day)), r.n]), DAYS)
     // fillDays reorders/drops rows — rebuild ok counts from a keyed map
     const okByKey = new Map(aiDayRows.map((r) => [dayKey(new Date(r.day)), Number(r.ok)]))
-    const aiCalls: { day: string; value: number; ok: number }[] = fillDays(
+    const failedByKey = new Map(aiDayRows.map((r) => [dayKey(new Date(r.day)), Number(r.failed)]))
+    const notCfgByKey = new Map(aiDayRows.map((r) => [dayKey(new Date(r.day)), Number(r.notConfigured)]))
+    const aiCalls: { day: string; value: number; ok: number; failed: number; notConfigured: number }[] = fillDays(
       aiDayRows.map((r) => [dayKey(new Date(r.day)), r.n]),
       DAYS
-    ).map((p) => ({ ...p, ok: okByKey.get(p.day) ?? 0 }))
+    ).map((p) => ({
+      ...p,
+      ok: okByKey.get(p.day) ?? 0,
+      failed: failedByKey.get(p.day) ?? 0,
+      notConfigured: notCfgByKey.get(p.day) ?? 0,
+    }))
 
     return NextResponse.json({
       version: APP_VERSION,

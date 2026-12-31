@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { withProvider, resolveSlot, rateLimit, describeProviderError, recordUsage, type ResolvedSlot } from '@/lib/ai/provider'
+import { withProvider, resolveSlot, resolveSlotForUser, rateLimit, describeProviderError, recordUsage, type ResolvedSlot } from '@/lib/ai/provider'
 import { aiFeatureEnabled } from '@/lib/admin/config'
 import { withLogging } from '@/lib/observability'
+import { getSessionUser } from '@/lib/auth/session'
 
 export const runtime = 'nodejs'
 export const maxDuration = 60
@@ -149,7 +150,12 @@ async function __canvix_post(req: NextRequest) {
     : '1024x576'
 
   return withProvider('video', req, { limit: 3, windowSec: 60 }, async () => {
-    const slot = await resolveSlot('video')
+    // W9: the POST used to resolve the INSTANCE-ONLY slot even though
+    // withProvider had already resolved the user's BYOK chain — a user
+    // whose only video provider was their own got a 503 "not configured".
+    // Resolve user-first, exactly like withProvider does for chat.
+    const session = await getSessionUser(req).catch(() => null)
+    const slot = await resolveSlotForUser('video', session?.id ?? null)
     if (!slot) {
       // unreachable — withProvider already 503'd — but stay total
       return NextResponse.json({ error: 'No video provider configured.' }, { status: 503 })
@@ -227,7 +233,10 @@ async function __canvix_get(req: NextRequest) {
   if (!rl.ok) {
     return NextResponse.json({ error: `Too many requests — retry in ${rl.retryAfterSec}s.` }, { status: 429 })
   }
-  const slot = await resolveSlot('video')
+  // W9: the poll path resolves user-first too (the POST may have queued
+  // on the user's own BYOK provider — polling must hit the same chain).
+  const session = await getSessionUser(req).catch(() => null)
+  const slot = await resolveSlotForUser('video', session?.id ?? null)
   if (!slot) {
     return NextResponse.json({ error: 'No video provider configured.' }, { status: 503 })
   }

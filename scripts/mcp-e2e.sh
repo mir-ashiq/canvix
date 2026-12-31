@@ -117,7 +117,9 @@ check "initialize → 200"                         "$HTTP" "200"
 check "initialize echoes id (1)"                 "$(jget 'j.id')" "1"
 check "initialize negotiates protocol version"   "$(jget 'j.result.protocolVersion')" "2025-03-26"
 check "initialize → serverInfo.name"             "$(jget 'j.result.serverInfo.name')" "canvix"
-check "initialize → serverInfo.version"          "$(jget 'j.result.serverInfo.version')" "0.6.1"
+# H7: the server derives the version from package.json — the expectation
+# is derived too, so this assertion can never go stale with the releases.
+check "initialize → serverInfo.version"          "$(jget 'j.result.serverInfo.version')" "$(node -p 'require("./package.json").version')"
 check "initialize → tools capability"            "$(jget 'typeof j.result.capabilities.tools')" "object"
 
 # ── 13. notification ──────────────────────────────────────────

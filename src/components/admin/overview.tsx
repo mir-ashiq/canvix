@@ -12,6 +12,9 @@ interface DayPoint {
 }
 interface AiDayPoint extends DayPoint {
   ok: number
+  /** W10: real failures (config states excluded) + config states */
+  failed: number
+  notConfigured: number
 }
 interface Overview {
   version: string
@@ -83,8 +86,9 @@ export function AdminOverview() {
 
   const aiFail7d = Math.max(
     0,
-    data.series.aiCalls.slice(-7).reduce((a, p) => a + Math.max(0, p.value - p.ok), 0)
+    data.series.aiCalls.slice(-7).reduce((a, p) => a + Math.max(0, p.failed), 0)
   )
+  const aiNotCfg7d = data.series.aiCalls.slice(-7).reduce((a, p) => a + Math.max(0, p.notConfigured), 0)
 
   return (
     <>
@@ -97,7 +101,7 @@ export function AdminOverview() {
         <StatCard
           label="AI calls"
           value={fmt(data.windows.ai7d)}
-          sub={`7d · ${aiFail7d > 0 ? `${fmt(aiFail7d)} failed` : 'no failures'}`}
+          sub={`7d · ${aiFail7d > 0 ? `${fmt(aiFail7d)} failed of ${fmt(data.windows.ai7d)} attempted` : 'no failures'}` + (aiNotCfg7d > 0 ? ` · ${fmt(aiNotCfg7d)} not configured` : '')}
         />
         <StatCard label="Active sessions" value={fmt(data.totals.activeSessions)} sub="unexpired" />
         <StatCard label="Media stored" value={fmtBytes(data.totals.mediaBytes)} sub={`${fmt(data.totals.mediaCount)} files`} />
@@ -144,8 +148,8 @@ export function AdminOverview() {
           <BarChart
             bars={data.series.aiCalls.map((p) => ({
               label: p.day,
-              value: Math.max(0, p.value - Math.max(0, p.value - p.ok)),
-              alt: Math.max(0, p.value - p.ok),
+              value: Math.max(0, p.value - Math.max(0, p.failed)),
+              alt: Math.max(0, p.failed),
             }))}
           />
         </Card>

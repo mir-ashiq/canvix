@@ -10,9 +10,9 @@ import { safeFetch } from './ssrf-guard'
 import { FONTS } from '@/lib/editor-utils'
 import { getSiteFonts } from '@/lib/fonts/site-fonts'
 import { isImageFilterId } from '@/lib/image-filters'
-import { exportPageToSVG } from '@/lib/svg-export'
+import { exportPageToSVG, collectReferencedFontFamilies } from '@/lib/svg-export'
 import { magicAnimatePage, clearPageAnimations } from '@/lib/animations'
-import { hasProvider, getClientForSlot, getClientForSlotForUser, recordUsage, rateLimit } from '@/lib/ai/provider'
+import { hasProvider, getClientForSlot, getClientForSlotForUser, recordUsage, rateLimit, describeProviderError } from '@/lib/ai/provider'
 import type { McpAuth } from './server'
 import {
   createTextElement,
@@ -31,7 +31,10 @@ import { normalizeSpans } from '@/lib/rich-text'
 import { normalizeGrounding, visionGroundPrompt } from './vision-ground'
 import { DEFAULT_VISION_MODEL } from '@/lib/ai/provider'
 
-export const SERVER_VERSION = '0.6.1'
+// H7 (MCP ergonomics audit): the version is derived from package.json at
+// build time — the capability report can never drift 30 minors stale again.
+import pkg from '../../../package.json'
+export const SERVER_VERSION: string = pkg.version
 
 // ── sharp loader (Node-only, v0.9.3) ──────────────────────
 // sharp is a native module: it runs on Node/Bun (Vercel, self-host)
@@ -80,6 +83,13 @@ export interface ToolDef {
   name: string
   description: string
   inputSchema: Record<string, unknown>
+  /** H8 (MCP ergonomics audit): MCP tool annotations so clients can flag
+   *  destructive calls and skip confirmations for pure reads. */
+  annotations?: {
+    readOnlyHint?: boolean
+    destructiveHint?: boolean
+    idempotentHint?: boolean
+  }
   handler: (args: Record<string, unknown>) => Promise<ToolResult>
 }
 
@@ -196,6 +206,89 @@ function editUrl(designId: string, origin: string): string {
 
 function pageAt(pages: PageData[], index: number): PageData | null {
   return index >= 0 && index < pages.length ? pages[index] : null
+}
+
+/** H3 (MCP ergonomics audit): every family list_fonts advertises — the
+ * catalog PLUS the operator's registered site fonts. add_text and
+ * update_element validate against exactly this set, so what the catalogue
+ * promises and what the writers accept can no longer disagree. */
+async function validFontFamilies(): Promise<Set<string>> {
+  const names = new Set(FONTS.map((f) => (typeof f === 'string' ? f : f.family)))
+  for (const site of await getSiteFonts()) names.add(site.family)
+  return names
+}
+
+/** Cheap case-insensitive closest match (Levenshtein ≤ 3) for the error hint. */
+function closestFontFamily(want: string, valid: ReadonlySet<string>): string | null {
+  const w = want.trim().toLowerCase()
+  if (!w) return null
+  let best: string | null = null
+  let bestD = Infinity
+  for (const name of valid) {
+    const n = name.toLowerCase()
+    if (n === w) return name
+    const d = levenshtein(w, n)
+    if (d < bestD) {
+      bestD = d
+      best = name
+    }
+  }
+  return bestD <= Math.max(3, Math.floor(w.length / 3)) ? best : null
+}
+
+/** H4: families referenced by the RAW generation spec (before the
+ *  normalizer coerces them) — used to report coercedFonts. */
+function collectSpecFontFamilies(spec: Record<string, unknown>): string[] {
+  const out: string[] = []
+  const pages = Array.isArray(spec.pages) ? (spec.pages as unknown[]) : []
+  for (const p of pages) {
+    if (!p || typeof p !== 'object') continue
+    const elements = (p as { elements?: unknown }).elements
+    if (!Array.isArray(elements)) continue
+    for (const el of elements) {
+      if (el && typeof el === 'object' && typeof (el as { fontFamily?: unknown }).fontFamily === 'string') {
+        out.push((el as { fontFamily: string }).fontFamily)
+      }
+    }
+  }
+  return out
+}
+
+function levenshtein(a: string, b: string): number {
+  if (a === b) return 0
+  const m = a.length
+  const n = b.length
+  if (!m || !n) return m + n
+  let prev = Array.from({ length: n + 1 }, (_, i) => i)
+  for (let i = 1; i <= m; i++) {
+    const cur = [i, ...Array(n).fill(0)]
+    for (let j = 1; j <= n; j++) {
+      cur[j] = Math.min(prev[j]! + 1, cur[j - 1]! + 1, prev[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1))
+    }
+    prev = cur
+  }
+  return prev[n]!
+}
+
+/** H3: the shared failure text for an unavailable family. */
+function fontUnavailable(want: string, valid: ReadonlySet<string>): string {
+  const closest = closestFontFamily(want, valid)
+  return `fontFamily "${want.slice(0, 40)}" is not available${closest ? ` — did you mean "${closest}"` : ''}. Call list_fonts for the valid families.`
+}
+
+/**
+ * H2 (MCP ergonomics audit): resolve the `page` argument explicitly.
+ * Out-of-range used to be SILENTLY CLAMPED — asking for page 5 of a
+ * 2-page design edited page 1 and answered ok:true. Now it fails with
+ * the design's real range so the agent can self-correct.
+ * Returns the 0-based index, or the error string to fail with.
+ */
+function resolvePageIdx(raw: unknown, pages: PageData[]): number | string {
+  const idx = asInt(raw, 0)
+  if (!pages.length || idx < 0 || idx >= pages.length) {
+    return `page ${idx} is out of range — this design has ${pages.length} page${pages.length === 1 ? '' : 's'} (0..${Math.max(0, pages.length - 1)}).`
+  }
+  return idx
 }
 
 function summarizeElement(el: AnyElement) {
@@ -320,6 +413,7 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
 
   const listTemplates: ToolDef = {
     name: 'list_templates',
+    annotations: { readOnlyHint: true, idempotentHint: true },
     description:
       'Browse Canvix starter templates. Returns id, name, category, dimensions and page count. Use a template_id with create_design to start a design from it.',
     inputSchema: {
@@ -358,6 +452,7 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
 
   const searchDesigns: ToolDef = {
     name: 'search_designs',
+    annotations: { readOnlyHint: true, idempotentHint: true },
     description: "Search the user's Canvix designs by name. Returns id, name, dimensions, updatedAt and the edit URL.",
     inputSchema: {
       type: 'object',
@@ -391,6 +486,7 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
 
   const getDesignTool: ToolDef = {
     name: 'get_design',
+    annotations: { readOnlyHint: true, idempotentHint: true },
     description:
       'Get design metadata: name, dimensions, page count, per-page element summaries, edit URL and text content outline. For the full document JSON use export_design with format "json".',
     inputSchema: {
@@ -425,6 +521,7 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
 
   const getDesignContent: ToolDef = {
     name: 'get_design_content',
+    annotations: { readOnlyHint: true, idempotentHint: true },
     description: 'Read the text content of a design (per page). Use this when you only need the copy, not the structure.',
     inputSchema: {
       type: 'object',
@@ -512,7 +609,12 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
         ? await getClientForSlotForUser('text', authUserId)
         : await getClientForSlot('text')
       if (!ctx) {
-        await recordUsage('assistant', 'local', false).catch(() => undefined)
+        // W8: an honest config-state label (bucket unconfigured) instead
+        // of the misleading 'local' — nothing was attempted.
+        await recordUsage('assistant', 'no-provider (text)', false, {
+          status: 503,
+          error: 'no provider configured for the text slot',
+        }).catch(() => undefined)
         return fail(
           authUserId
             ? 'generate_design needs an AI provider: save your own in Settings → AI providers (bring your own key), or ask the operator to configure one. ' +
@@ -526,9 +628,13 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
 
       const width = clamp(asInt(args.width, 1080), 200, 8000)
       const height = clamp(asInt(args.height, 1080), 200, 8000)
-      const fontList = FONTS.slice(0, 24)
-        .map((f) => (typeof f === "string" ? f : f.family))
-        .join(', ')
+      // H4: the prompt used to offer only the first 24 catalog families
+      // while list_fonts advertises 369 + the operator's site fonts — the
+      // model could not pick what the catalogue promised. Offer a curated
+      // slice of EVERYTHING that is actually valid now.
+      const families = [...FONTS.map((f) => (typeof f === 'string' ? f : f.family)), ...(await getSiteFonts()).map((sf) => sf.family)]
+      const familySet = new Set(families)
+      const fontList = families.slice(0, 60).join(', ')
 
       const system = [
         'You generate structured designs for the Canvix editor. Reply with ONLY a JSON object (no markdown fences) of shape:',
@@ -544,14 +650,27 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
 
       try {
         const raw = await completeGeneration(ctx, system, `Design brief: ${query}\nPage size: ${width}x${height}px`)
-        if (!raw) return fail('The AI reply was not parseable JSON after one retry. Try rephrasing the brief.')
+        if (!raw) {
+          // W8: the unparseable-JSON exit is a REAL failure the admin
+          // surfaces can now see (schema_failure bucket).
+          await recordUsage('assistant', ctx.label ?? ctx.source ?? 'text', false, {
+            model: ctx.model,
+            status: 502,
+            error: 'The AI reply was not parseable JSON after one retry.',
+          }).catch(() => undefined)
+          return fail('The AI reply was not parseable JSON after one retry. Try rephrasing the brief.')
+        }
         const parsed = raw as Record<string, unknown>
         const spec = normalizeGeneratedDesign(parsed, width, height)
+        // H4: the normalizer coerces off-list families to Poppins — report
+        // WHICH ones so the agent can warn/fix instead of shipping a
+        // silently re-fonted design.
+        const coercedFonts = [...new Set(collectSpecFontFamilies(parsed))].filter((f) => f && !familySet.has(f))
         const name = (asString(args.name, '') || asString(parsed.name, 'Generated design')).slice(0, 80) || 'Generated design'
         const design = await db.design.create({
           data: { name, width: spec.width, height: spec.height, pages: spec.pages as unknown as object, source: 'ai:mcp', ...asOwner },
         })
-        await recordUsage('assistant', 'zai', true)
+        await recordUsage('assistant', ctx.label ?? ctx.source ?? 'text', true, { model: ctx.model }).catch(() => undefined)
         return ok({
           design_id: design.id,
           name,
@@ -561,9 +680,18 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
           elementCount: spec.pages[0]?.elements.length ?? 0,
           editUrl: editUrl(design.id, origin),
           note: 'Fully editable native elements — open the edit URL to tweak anything.',
+          ...(coercedFonts.length ? { coercedFonts } : {}),
         })
       } catch (err) {
-        await recordUsage('assistant', 'zai', false).catch(() => undefined)
+        // W8: the real provider label + the scrubbed reason + the thrown
+        // value (network vs timeout vs code bug — the classifier decides).
+        const info = describeProviderError(err)
+        await recordUsage('assistant', ctx.label ?? ctx.source ?? 'text', false, {
+          model: ctx.model,
+          status: info.status ?? 502,
+          error: info.message,
+          err,
+        }).catch(() => undefined)
         return fail(`Generation failed: ${err instanceof Error ? err.message.slice(0, 200) : 'unknown error'}`)
       }
     },
@@ -574,13 +702,15 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
   /** shared mutation wrapper: loads design, applies fn to pages, saves, emits collab event */
   async function mutateDesign(
     designId: string,
-    fn: (pages: PageData[], width: number, height: number) => { pages: PageData[]; summary: Record<string, unknown> } | null
+    fn: (pages: PageData[], width: number, height: number) => { pages: PageData[]; summary: Record<string, unknown> } | string | null
   ): Promise<ToolResult> {
     const design = await getDesign(designId, ownerFilter ?? null)
     if (!design) return fail(`Design "${designId}" was not found.`)
     const pages = parsePages(design)
     if (!pages.length) return fail('This design has no pages yet — call it once via the editor (or create_design from a template) so a page exists.')
     const result = fn(pages, design.width, design.height)
+    // H5: a string is an EXPLICIT failure message from the tool
+    if (typeof result === 'string') return fail(result)
     if (!result) return fail('Nothing to change — check your arguments (page index, element id…).')
     await saveDesign(designId, result.pages, ownerFilter ?? null)
     return ok({ ok: true, design_id: designId, ...result.summary })
@@ -611,10 +741,18 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
       const designId = asString(args.design_id)
       const text = asString(args.text).slice(0, 400)
       if (!text.trim()) return fail('text must not be empty.')
+      // H3: validate against the same families list_fonts advertises —
+      // silent substitution (Poppins) hid typos and excluded site fonts.
       const fontName = asString(args.fontFamily, '')
-      const font = FONTS.some((f) => (typeof f === "string" ? f : f.family) === fontName) ? fontName : 'Poppins'
+      if (fontName) {
+        const valid = await validFontFamilies()
+        if (!valid.has(fontName)) return fail(fontUnavailable(fontName, valid))
+      }
+      const font = fontName || 'Poppins'
       return mutateDesign(designId, (pages, w, h) => {
-        const pageIndex = clamp(asInt(args.page, 0), 0, pages.length - 1)
+        // H2: fail explicitly on an out-of-range page — never clamp
+        const pageIndex = resolvePageIdx(args.page, pages)
+        if (typeof pageIndex === 'string') return pageIndex
         const page = pageAt(pages, pageIndex)
         if (!page) return null
         const el = createTextElement({
@@ -659,7 +797,9 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
       const designId = asString(args.design_id)
       const shape = asEnum(args.shape, ['rect', 'ellipse', 'triangle', 'star', 'line'] as const, 'rect')
       return mutateDesign(designId, (pages, w, h) => {
-        const pageIndex = clamp(asInt(args.page, 0), 0, pages.length - 1)
+        // H2: fail explicitly on an out-of-range page — never clamp
+        const pageIndex = resolvePageIdx(args.page, pages)
+        if (typeof pageIndex === 'string') return pageIndex
         const page = pageAt(pages, pageIndex)
         if (!page) return null
         let el: AnyElement
@@ -728,7 +868,9 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
         return fail(err instanceof Error ? err.message : 'Image fetch failed.')
       }
       return mutateDesign(designId, (pages, w, h) => {
-        const pageIndex = clamp(asInt(args.page, 0), 0, pages.length - 1)
+        // H2: fail explicitly on an out-of-range page — never clamp
+        const pageIndex = resolvePageIdx(args.page, pages)
+        if (typeof pageIndex === 'string') return pageIndex
         const page = pageAt(pages, pageIndex)
         if (!page) return null
         const dispW = asNumber(args.width, Math.round(w * 0.6))
@@ -765,7 +907,9 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
       const designId = asString(args.design_id)
       const header = Array.isArray(args.header) ? args.header.map((h) => asString(h).slice(0, 60)).slice(0, 8) : undefined
       return mutateDesign(designId, (pages, w, h) => {
-        const pageIndex = clamp(asInt(args.page, 0), 0, pages.length - 1)
+        // H2: fail explicitly on an out-of-range page — never clamp
+        const pageIndex = resolvePageIdx(args.page, pages)
+        if (typeof pageIndex === 'string') return pageIndex
         const page = pageAt(pages, pageIndex)
         if (!page) return null
         const cols = header?.length ?? 3
@@ -841,7 +985,9 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
       }
       const hasData = seriesIn.length > 0 && (scatter || labels.length > 0)
       return mutateDesign(designId, (pages, w, h) => {
-        const pageIndex = clamp(asInt(args.page, 0), 0, pages.length - 1)
+        // H2: fail explicitly on an out-of-range page — never clamp
+        const pageIndex = resolvePageIdx(args.page, pages)
+        if (typeof pageIndex === 'string') return pageIndex
         const page = pageAt(pages, pageIndex)
         if (!page) return null
         const chartW = clamp(asNumber(args.width, kind === 'donut' ? 380 : 560), 120, w)
@@ -902,7 +1048,9 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
       const url = asString(args.url)
       if (!isHttpsUrl(url)) return fail('url must be a valid http(s) URL.')
       return mutateDesign(designId, (pages, w, h) => {
-        const pageIndex = clamp(asInt(args.page, 0), 0, pages.length - 1)
+        // H2: fail explicitly on an out-of-range page — never clamp
+        const pageIndex = resolvePageIdx(args.page, pages)
+        if (typeof pageIndex === 'string') return pageIndex
         const page = pageAt(pages, pageIndex)
         if (!page) return null
         const el = createEmbedElement(url, {
@@ -920,6 +1068,7 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
 
   const setBackground: ToolDef = {
     name: 'set_background',
+    annotations: { idempotentHint: true },
     description: 'Set the background of a design page — solid color or a two-stop gradient with an angle.',
     inputSchema: {
       type: 'object',
@@ -938,7 +1087,9 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
       const designId = asString(args.design_id)
       const kind = asEnum(args.kind, ['solid', 'gradient'] as const, 'solid')
       return mutateDesign(designId, (pages) => {
-        const pageIndex = clamp(asInt(args.page, 0), 0, pages.length - 1)
+        // H2: fail explicitly on an out-of-range page — never clamp
+        const pageIndex = resolvePageIdx(args.page, pages)
+        if (typeof pageIndex === 'string') return pageIndex
         const page = pageAt(pages, pageIndex)
         if (!page) return null
         const background =
@@ -975,13 +1126,29 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
       const elementId = asString(args.element_id)
       const patchIn = (args.patch && typeof args.patch === 'object' ? args.patch : {}) as Record<string, unknown>
       if (!Object.keys(patchIn).length) return fail('patch must contain at least one property.')
+      // H3: validate a font change against the families list_fonts
+      // actually advertises — silent substitution (Inter) hid the refusal.
+      let validFonts: ReadonlySet<string> | undefined
+      if (typeof patchIn.fontFamily === 'string' && patchIn.fontFamily) {
+        validFonts = await validFontFamilies()
+        if (!validFonts.has(patchIn.fontFamily)) return fail(fontUnavailable(patchIn.fontFamily, validFonts))
+      }
       return mutateDesign(designId, (pages, w, h) => {
-        const pageIndex = clamp(asInt(args.page, 0), 0, pages.length - 1)
+        // H2: fail explicitly on an out-of-range page — never clamp
+        const pageIndex = resolvePageIdx(args.page, pages)
+        if (typeof pageIndex === 'string') return pageIndex
         const page = pageAt(pages, pageIndex)
         if (!page) return null
         const el = page.elements.find((e) => e.id === elementId)
-        if (!el) return null
-        const clean = sanitizePatch(patchIn, el, w, h)
+        // H5: "no such element" and "right element, wrong page" are now
+        // DISTINCT errors — the agent can self-correct without guessing
+        if (!el) {
+          const foundOn = pages.findIndex((pp) => pp.elements.some((e) => e.id === elementId))
+          return foundOn >= 0
+            ? `element "${elementId}" was not found on page ${pageIndex} — it exists on page ${foundOn}.`
+            : `element "${elementId}" was not found on any page of this design — call get_design to list element ids.`
+        }
+        const clean = sanitizePatch(patchIn, el, w, h, validFonts)
         if (!Object.keys(clean).length) return null
         const updated = { ...el, ...clean } as AnyElement
         const nextPages = pages.map((p, i) =>
@@ -994,6 +1161,7 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
 
   const deleteElement: ToolDef = {
     name: 'delete_element',
+    annotations: { destructiveHint: true },
     description: 'Delete an element by id from a design page.',
     inputSchema: {
       type: 'object',
@@ -1008,9 +1176,18 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
       const designId = asString(args.design_id)
       const elementId = asString(args.element_id)
       return mutateDesign(designId, (pages) => {
-        const pageIndex = clamp(asInt(args.page, 0), 0, pages.length - 1)
+        // H2: fail explicitly on an out-of-range page — never clamp
+        const pageIndex = resolvePageIdx(args.page, pages)
+        if (typeof pageIndex === 'string') return pageIndex
         const page = pageAt(pages, pageIndex)
-        if (!page || !page.elements.some((e) => e.id === elementId)) return null
+        if (!page) return null
+        // H5: distinct errors — wrong page vs no such element
+        if (!page.elements.some((e) => e.id === elementId)) {
+          const foundOn = pages.findIndex((pp) => pp.elements.some((e) => e.id === elementId))
+          return foundOn >= 0
+            ? `element "${elementId}" was not found on page ${pageIndex} — it exists on page ${foundOn}.`
+            : `element "${elementId}" was not found on any page of this design — call get_design to list element ids.`
+        }
         const nextPages = pages.map((p, i) => (i === pageIndex ? { ...p, elements: p.elements.filter((e) => e.id !== elementId) } : p))
         return { pages: nextPages, summary: { deleted: elementId, page: pageIndex } }
       })
@@ -1021,6 +1198,7 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
 
   const deleteDesign: ToolDef = {
     name: 'delete_design',
+    annotations: { destructiveHint: true },
     description:
       'Delete a design. Default moves it to Trash (hidden from every tool, recoverable in the dashboard); permanent: true removes it for good together with its version snapshots — use that to clean up automated drafts.',
     inputSchema: {
@@ -1072,7 +1250,9 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
       const designId = asString(args.design_id)
       const style = asEnum(args.style, ['magic', 'clear'] as const, 'magic')
       return mutateDesign(designId, (pages, _w, h) => {
-        const pageIndex = clamp(asInt(args.page, 0), 0, pages.length - 1)
+        // H2: fail explicitly on an out-of-range page — never clamp
+        const pageIndex = resolvePageIdx(args.page, pages)
+        if (typeof pageIndex === 'string') return pageIndex
         const page = pageAt(pages, pageIndex)
         if (!page) return null
         const speed = asEnum(args.speed, ['slow', 'medium', 'fast'] as const, 'medium')
@@ -1088,8 +1268,9 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
 
   const exportDesign: ToolDef = {
     name: 'export_design',
+    annotations: { readOnlyHint: true, idempotentHint: true },
     description:
-      'Export a design page. format "svg" returns true vector SVG (text uses font-family references — viewers fall back gracefully); "png" rasterizes server-side (system fonts) and returns an image block; "json" returns the full editable document. page defaults to 0; use page "all" for every page (svg/json only).',
+      'Export a design page. format "svg" returns true vector SVG (text uses font-family references — viewers fall back gracefully; ALWAYS a JSON envelope: one page → {svg, referencedFonts?}, several → {pages:[{index,svg}], referencedFonts?}); "png" rasterizes server-side (system fonts, max 3 pages per call — page:"all" exports the FIRST 3 pages) and returns image blocks; "json" returns the full editable document. page defaults to 0; use page "all" for every page (svg/json only). The result lists referencedFonts — families the file needs installed for faithful rendering.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1112,14 +1293,31 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
           ? pages.map((_, i) => i)
           : [clamp(typeof pageArg === 'number' ? Math.round(pageArg) : asInt(pageArg, 0), 0, pages.length - 1)]
 
+      // font-fallback caveat made answerable: which families the exported
+      // document references by name (see collectReferencedFontFamilies)
+      const referencedFonts = collectReferencedFontFamilies({ pages: pages.filter((_, i) => indices.includes(i)) })
+
       if (format === 'json') {
-        return ok({ design_id: designId, name: design.name, width: design.width, height: design.height, pages: pages.filter((_, i) => indices.includes(i)) })
+        return ok({
+          design_id: designId,
+          name: design.name,
+          width: design.width,
+          height: design.height,
+          pages: pages.filter((_, i) => indices.includes(i)),
+          ...(referencedFonts.length ? { referencedFonts } : {}),
+        })
       }
 
       if (format === 'svg') {
         const svgs = indices.map((i) => exportPageToSVG(pages[i], design.width, design.height))
-        if (svgs.length === 1) return textResult(svgs[0])
-        return ok({ pages: indices.map((i, k) => ({ index: i, svg: svgs[k] })) })
+        if (svgs.length === 1) {
+          return ok({
+            svg: svgs[0],
+            ...(referencedFonts.length ? { referencedFonts } : {}),
+            note: referencedFonts.length ? `This SVG references fonts the viewer must have installed: ${referencedFonts.join(', ')} — missing families fall back.` : undefined,
+          })
+        }
+        return ok({ pages: indices.map((i, k) => ({ index: i, svg: svgs[k] })), ...(referencedFonts.length ? { referencedFonts } : {}) })
       }
 
       // png — rasterize the server-side SVG with sharp (Node only)
@@ -1143,7 +1341,10 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
           ...pngs.map((p) => ({ type: 'image' as const, data: p.data, mimeType: 'image/png' })),
           {
             type: 'text' as const,
-            text: `PNG export of page${pngs.length > 1 ? 's' : ''} ${pngs.map((p) => p.index).join(', ')} (${design.width}x${design.height}). Rasterized server-side — fonts render with server-installed families.`,
+            text:
+              `PNG export of page${pngs.length > 1 ? 's' : ''} ${pngs.map((p) => p.index).join(', ')} of ${indices.length}` +
+              (indices.length > 3 ? ' (png is capped at 3 pages per call — call again with the next page index)' : '') +
+              ` (${design.width}x${design.height}). Rasterized server-side — fonts render with server-installed families.`,
           },
         ]
         return { content }
@@ -1164,8 +1365,10 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
         design_id: { type: 'string' },
         body: { type: 'string', description: 'Comment text (max 500 chars)' },
         page: { type: 'number', minimum: 0 },
-        x: { type: 'number', minimum: 0, maximum: 1, description: 'Anchor x as fraction of page width' },
-        y: { type: 'number', minimum: 0, maximum: 1, description: 'Anchor y as fraction of page height' },
+        anchor_x: { type: 'number', minimum: 0, maximum: 1, description: 'Anchor x as a fraction of page width (0..1)' },
+        anchor_y: { type: 'number', minimum: 0, maximum: 1, description: 'Anchor y as a fraction of page height (0..1)' },
+        x: { type: 'number', minimum: 0, maximum: 1, description: 'DEPRECATED alias for anchor_x (fractions 0..1, NOT pixels)' },
+        y: { type: 'number', minimum: 0, maximum: 1, description: 'DEPRECATED alias for anchor_y (fractions 0..1, NOT pixels)' },
         author: { type: 'string', description: 'Author display name (default "AI Agent")' },
       },
       required: ['design_id', 'body'],
@@ -1177,15 +1380,19 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
       const design = await getDesign(designId, ownerFilter ?? null)
       if (!design) return fail(`Design "${designId}" was not found.`)
       const pages = parsePages(design)
-      const pageIndex = clamp(asInt(args.page, 0), 0, Math.max(0, pages.length - 1))
+      // H2: fail explicitly on an out-of-range page — never clamp
+      const pageIndex = resolvePageIdx(args.page, pages)
+      if (typeof pageIndex === 'string') return fail(pageIndex)
       const pageId = pages[pageIndex]?.id ?? 'page_0'
       const author = asString(args.author, 'AI Agent').replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 40) || 'AI Agent'
       const comment = await db.comment.create({
         data: {
           designId,
           pageId,
-          x: clamp(asNumber(args.x, 0.5), 0, 1),
-          y: clamp(asNumber(args.y, 0.5), 0, 1),
+          // H1: canonical anchor_x/anchor_y; the bare x/y aliases keep
+          // working (documented deprecated) — same 0..1 fractions
+          x: clamp(asNumber(args.anchor_x !== undefined ? args.anchor_x : args.x, 0.5), 0, 1),
+          y: clamp(asNumber(args.anchor_y !== undefined ? args.anchor_y : args.y, 0.5), 0, 1),
           authorId: AGENT_ACTOR,
           authorName: author,
           authorColor: '#9954FF',
@@ -1209,6 +1416,7 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
 
   const listComments: ToolDef = {
     name: 'list_comments',
+    annotations: { readOnlyHint: true, idempotentHint: true },
     description: 'List comments on a design with resolve state and replies.',
     inputSchema: {
       type: 'object',
@@ -1275,6 +1483,12 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
       const visionAuthUserId = deps.auth?.kind === 'user' ? deps.auth.userId : null
       const ctx = visionAuthUserId ? await getClientForSlotForUser('vision', visionAuthUserId) : await getClientForSlot('vision')
       if (!ctx) {
+        // W8: record the vision config state (bucket unconfigured) — this
+        // exit used to be invisible in the AI logs.
+        await recordUsage('vision_ground', 'no-provider (vision)', false, {
+          status: 503,
+          error: 'no vision provider configured for the vision slot',
+        }).catch(() => undefined)
         return fail(
           visionAuthUserId
             ? 'vision_ground needs a vision-capable provider: save your own in Settings → AI providers (bring your own key), or ask the operator to configure one. ' +
@@ -1331,6 +1545,7 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
 
   const listFonts: ToolDef = {
     name: 'list_fonts',
+    annotations: { readOnlyHint: true, idempotentHint: true },
     description: 'List the font families available in the editor (use with add_text / update_element). Google-catalog families plus, on self-hosted deployments, the operator-registered site fonts (CANVIX_CUSTOM_FONTS).',
     inputSchema: { type: 'object', properties: {} },
     handler: async () => {
@@ -1356,6 +1571,7 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
 
   const getCapabilities: ToolDef = {
     name: 'get_capabilities',
+    annotations: { readOnlyHint: true, idempotentHint: true },
     description: 'Report server capabilities: Canvix version, AI provider availability, and how the server is secured.',
     inputSchema: { type: 'object', properties: {} },
     handler: async () => {
@@ -1415,7 +1631,16 @@ const FRAME_KEYS = new Set([...COMMON_KEYS, 'frameShape', 'src', 'radius'])
 const EMBED_KEYS = new Set([...COMMON_KEYS, 'url', 'title', 'tint'])
 const CHART_KEYS = new Set([...COMMON_KEYS, 'kind', 'labels', 'series', 'barMode', 'hole', 'smooth', 'showGrid', 'showValues', 'showLegend', 'fill', 'textColor', 'fontSize'])
 
-function sanitizePatch(patch: Record<string, unknown>, el: AnyElement, pageW: number, pageH: number): Record<string, unknown> {
+function sanitizePatch(
+  patch: Record<string, unknown>,
+  el: AnyElement,
+  pageW: number,
+  pageH: number,
+  /** H3: the validated font families (catalog ∪ site fonts) — passed by
+   *  update_element after it pre-validates; a valid-but-unlisted family
+   *  (operator site font) must survive the patch, not become 'Inter'. */
+  validFonts?: ReadonlySet<string>
+): Record<string, unknown> {
   const allowed =
     el.type === 'text' ? TEXT_KEYS
     : el.type === 'image' ? IMAGE_KEYS
@@ -1512,7 +1737,11 @@ function sanitizePatch(patch: Record<string, unknown>, el: AnyElement, pageW: nu
         break
       case 'fontFamily': {
         const f = asString(value, '')
-        out.fontFamily = FONTS.some((x) => (typeof x === "string" ? x : x.family) === f) ? f : 'Inter'
+        // H3: the caller pre-validates against catalog ∪ site fonts, so a
+        // family reaching here was already accepted; keep the Inter
+        // fallback only for legacy callers without the set (defensive).
+        const families = validFonts ?? new Set(FONTS.map((x) => (typeof x === 'string' ? x : x.family)))
+        out.fontFamily = families.has(f) ? f : 'Inter'
         break
       }
       case 'align':

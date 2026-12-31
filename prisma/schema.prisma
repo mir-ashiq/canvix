@@ -345,6 +345,11 @@ model AIUsage {
   status     Int? // outcome: 200-299 ok · 403/429/503 guard exits · provider HTTP code on failure
   durationMs Int? // provider round-trip
   error      String? // scrubbed, capped failure reason
+  // strategy sprint W1: the classified outcome bucket (src/lib/ai/failure-classifier.ts)
+  // — lets admin surfaces count real failures separately from config states and
+  // cancellations. NULL on legacy rows; readers fall back to classifyUsageRow().
+  bucket     String? // 'ok' | 'unconfigured' | 'feature_disabled' | 'user_error' | 'rate_limited' | 'timeout' | 'network' | 'server_error' | 'schema_failure' | 'code_bug' | 'aborted' | 'unknown'
+  reason     String? // finer machine-readable reason inside the bucket (e.g. 'quota')
   createdAt  DateTime @default(now())
 
   @@index([createdAt])

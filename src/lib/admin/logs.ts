@@ -13,6 +13,8 @@
 // queryAiLogs); every entry point swallows its own errors.
 // ─────────────────────────────────────────────────────────────
 
+import { classifyFailure, isConfigState, type FailureBucket } from '@/lib/ai/failure-classifier'
+
 /** Retention for AI request rows — mirrors TrafficStat's 90 days. */
 export const AI_LOG_RETENTION_DAYS = 90
 
@@ -70,11 +72,20 @@ export interface AiLogRow {
   status: number | null
   durationMs: number | null
   error: string | null
+  /** W10: the classified outcome bucket (null on legacy rows — derive
+   * client-side with classifyUsageRow when needed). */
+  bucket: string | null
+  reason: string | null
 }
 
 export interface AiLogCounts {
   total: number
+  /** REAL failures only — config states (unconfigured, feature_disabled)
+   * and client cancellations are excluded (they are not failures). */
   errors: number
+  /** Config-state exits (no provider / disabled by admin) in the window,
+   * shown separately from failures. */
+  notConfigured: number
   /** Calls + errors per feature, every known feature present. */
   byFeature: Record<string, { calls: number; errors: number }>
 }
@@ -111,21 +122,36 @@ export async function queryAiLogs(opts: {
   const [raw, grouped] = await Promise.all([
     db.aIUsage.findMany({ where, orderBy: { createdAt: 'desc' }, take: opts.limit }),
     db.aIUsage.groupBy({
-      by: ['feature', 'ok'],
+      by: ['feature', 'ok', 'bucket'],
       where: { createdAt: { gte: since } },
       _count: { _all: true },
     }),
   ])
-  const counts: AiLogCounts = { total: 0, errors: 0, byFeature: {} }
+  // W10: counts reflect the failure taxonomy, not the raw ok flag —
+  // unconfigured/feature_disabled are CONFIG STATES (shown separately
+  // as notConfigured), aborted is a client cancel; legacy rows without
+  // a bucket are classified on the fly.
+  const counts: AiLogCounts = { total: 0, errors: 0, notConfigured: 0, byFeature: {} }
   for (const f of LOG_FEATURES) counts.byFeature[f] = { calls: 0, errors: 0 }
   for (const g of grouped) {
     const calls = g._count._all
     counts.total += calls
-    if (g.ok === false) counts.errors += calls
-    const slot = counts.byFeature[g.feature] ?? { calls: 0, errors: 0 }
-    slot.calls += calls
-    if (g.ok === false) slot.errors += calls
-    counts.byFeature[g.feature] = slot
+    // buckets stored on the row win; NULL (legacy rows) only carries the
+    // ok flag this deep in the aggregation — the fallback mirrors the
+    // historical counting exactly (ok:false was an error), and every new
+    // row carries its bucket so the legacy path ages out of any window.
+    const bucket = (g.bucket as FailureBucket | null) ?? classifyFailure({ ok: g.ok }).bucket
+    const countsAsFailure = !isConfigState(bucket) && bucket !== 'aborted' && bucket !== 'ok'
+    if (isConfigState(bucket)) {
+      counts.notConfigured += calls
+    } else if (countsAsFailure) {
+      counts.errors += calls
+      const feat = counts.byFeature[g.feature] ?? { calls: 0, errors: 0 }
+      feat.errors += calls
+      counts.byFeature[g.feature] = feat
+    }
+    const slot = counts.byFeature[g.feature]
+    if (slot) slot.calls += calls
   }
   let swept = false
   if (Math.random() < 0.01) {
@@ -145,6 +171,8 @@ export async function queryAiLogs(opts: {
       status: r.status,
       durationMs: r.durationMs,
       error: r.error,
+      bucket: r.bucket,
+      reason: r.reason,
     })),
     counts,
     swept,

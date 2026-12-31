@@ -94,13 +94,14 @@ export function RoleBadge({ admin, source }: { admin: boolean; source: string | 
 }
 
 /** Small pill for provider status etc. */
-export function Chip({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'good' | 'bad' }) {
+export function Chip({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'good' | 'bad' | 'warn' }) {
   return (
     <span
       className={cn(
         'inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium',
         tone === 'good' && 'bg-emerald-500/15 text-emerald-600',
         tone === 'bad' && 'bg-destructive/10 text-destructive',
+        tone === 'warn' && 'bg-amber-500/15 text-amber-600',
         tone === 'neutral' && 'bg-muted text-muted-foreground'
       )}
     >

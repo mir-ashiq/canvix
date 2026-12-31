@@ -3,6 +3,7 @@
 // id: null instead of echoing the request id (spec violation that
 // breaks client request/response correlation).
 
+import pkg from '../../../package.json'
 import { describe, it, expect } from 'vitest'
 import { handleMcpText, MAX_BODY_BYTES, type McpRequestContext } from './server'
 
@@ -75,7 +76,8 @@ describe('initialize', () => {
     const result = body.result as { protocolVersion: string; serverInfo: { name: string; version: string } }
     expect(result.protocolVersion).toBe('2024-11-05')
     expect(result.serverInfo.name).toBe('canvix')
-    expect(result.serverInfo.version).toBe('0.6.1')
+    // H7: the version is derived from package.json — always the real one
+    expect(result.serverInfo.version).toBe(pkg.version)
   })
 
   it('falls back to the default version for unknown protocol versions', async () => {

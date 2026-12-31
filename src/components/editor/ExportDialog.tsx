@@ -1,10 +1,10 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Download, Loader2, FileImage, FileType2, FileCode2, Film, ImagePlay, Presentation } from 'lucide-react'
 import { useEditorStore } from '@/store/editor-store'
 import { captureStage, canvasBridge } from './canvas/canvas-bridge'
-import { exportDesignToSVGs, downloadSVG } from '@/lib/svg-export'
+import { exportDesignToSVGs, downloadSVG, collectReferencedFontFamilies } from '@/lib/svg-export'
 import { collectPluginElements, primePluginRenders } from '@/lib/plugins/renderer-cache'
 import {
   chooseVideoExportEngine,
@@ -96,6 +96,14 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const currentPage = useEditorStore((s) => s.currentPage)
 
   const [format, setFormat] = useState<FormatId>('png')
+  // v0.37 (sprint follow-up): the families the document references by
+  // name — computed with the pure inventory helper so the SVG option can
+  // warn BEFORE the download: viewers without these fonts installed fall
+  // back to their own default. Read-only; no effect on the export bytes.
+  const referencedFonts = useMemo(
+    () => (format === 'svg' ? collectReferencedFontFamilies({ pages }) : []),
+    [format, pages]
+  )
   const [scale, setScale] = useState(2)
   const [allPages, setAllPages] = useState(false)
   // issue #145: transparent page background (PNG/WebP only) and the
@@ -295,7 +303,11 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         }
         toast({
           title: `SVG downloaded (${svgs.length} file${svgs.length > 1 ? 's' : ''})`,
-          description: 'Text keeps font-family references — viewers fall back to installed fonts.',
+          description:
+            (referencedFonts.length
+              ? `Fonts referenced by name: ${referencedFonts.join(', ')} — viewers without them installed see fallbacks. `
+              : '') +
+            'Text keeps font-family references — viewers fall back to installed fonts.',
         })
         onOpenChange(false)
         return
@@ -416,9 +428,20 @@ export function ExportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
           <div>
             <h4 className="text-xs font-semibold text-muted-foreground mb-2">Quality</h4>
             {format === 'svg' ? (
-              <p className="text-[11px] text-muted-foreground py-3">
-                Vector export — resolution-independent, opens in browsers & vector editors.
-              </p>
+              <div className="py-3">
+                <p className="text-[11px] text-muted-foreground">
+                  Vector export — resolution-independent, opens in browsers & vector editors.
+                </p>
+                {referencedFonts.length > 0 && (
+                  <p className="mt-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-700 dark:text-amber-400">
+                    This document references {referencedFonts.length} font
+                    {referencedFonts.length === 1 ? '' : 's'} by name — {referencedFonts.slice(0, 6).join(', ')}
+                    {referencedFonts.length > 6 ? ` +${referencedFonts.length - 6} more` : ''}. SVG files carry
+                    font-family references, not the fonts themselves: viewers without them installed
+                    will see fallbacks. (PDF export embeds its fonts — use that for pixel-faithful sharing.)
+                  </p>
+                )}
+              </div>
             ) : format === 'pdf' ? (
               <p className="text-[11px] text-muted-foreground py-3">
                 Vector text with embedded fonts — selectable & searchable, print-ready.

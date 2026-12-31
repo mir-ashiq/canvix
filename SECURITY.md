@@ -8,7 +8,7 @@ one re-deploy) away from current.
 
 | Version | Supported              |
 | ------- | ---------------------- |
-| 0.23.x  | ✅ current release line |
+| 0.36.x  | ✅ current release line |
 | older   | ❌ upgrade first       |
 
 ## Reporting a vulnerability

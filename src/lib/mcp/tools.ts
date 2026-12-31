@@ -30,6 +30,7 @@ import { isChartKind, sanitizeChartLabels, sanitizeChartSeries, clampChartHole, 
 import { normalizeSpans } from '@/lib/rich-text'
 import { normalizeGrounding, visionGroundPrompt } from './vision-ground'
 import { DEFAULT_VISION_MODEL } from '@/lib/ai/provider'
+import { agentDisplayName } from '@/lib/comments/display-name'
 
 export const SERVER_VERSION = '0.6.1'
 
@@ -1157,7 +1158,7 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
 
   const commentOnDesign: ToolDef = {
     name: 'comment_on_design',
-    description: 'Add a comment to a design (optionally anchored to a page position, fractions 0..1). Visible to all collaborators in the editor.',
+    description: 'Add a comment to a design (optionally anchored to a page position, fractions 0..1). Visible to all collaborators in the editor. Posted comments are always visibly badged as an agent ("AI Agent (<name>)") — the author label cannot impersonate a human participant.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1166,7 +1167,7 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
         page: { type: 'number', minimum: 0 },
         x: { type: 'number', minimum: 0, maximum: 1, description: 'Anchor x as fraction of page width' },
         y: { type: 'number', minimum: 0, maximum: 1, description: 'Anchor y as fraction of page height' },
-        author: { type: 'string', description: 'Author display name (default "AI Agent")' },
+        author: { type: 'string', description: 'Author display name — stored as a visible "AI Agent (<name>)" badge; never rendered as a human participant (default "AI Agent")' },
       },
       required: ['design_id', 'body'],
     },
@@ -1179,7 +1180,12 @@ export function buildTools(deps: ToolDeps): ToolDef[] {
       const pages = parsePages(design)
       const pageIndex = clamp(asInt(args.page, 0), 0, Math.max(0, pages.length - 1))
       const pageId = pages[pageIndex]?.id ?? 'page_0'
-      const author = asString(args.author, 'AI Agent').replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 40) || 'AI Agent'
+      // v0.36.5 (F-03): the display name is a provenance signal, not a
+      // free label — agent comments always carry a visible agent badge
+      // ("AI Agent" / "AI Agent (<name>)"), sanitized by the shared
+      // helper, so an agent can never render as a human participant
+      // (and can never submit control/bidi-mimic characters).
+      const author = agentDisplayName(asString(args.author, ''))
       const comment = await db.comment.create({
         data: {
           designId,

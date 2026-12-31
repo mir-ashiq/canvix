@@ -4,11 +4,16 @@ import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 import { withLogging } from '@/lib/observability'
 import { isSameOrigin, CSRF_REJECTED } from '@/lib/auth/csrf'
 import { resolveCommentAuthor, isCommentAuthor } from '@/lib/comments/author'
+import { sanitizeCommentDisplayName, guestDisplayName, namesMatch } from '@/lib/comments/display-name'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
 
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/
+
+/** F-03: the display name already belongs to someone else in this thread. */
+const NAME_TAKEN =
+  'That display name is already used by a participant in this thread — pick another.'
 
 /**
  * GET /api/designs/[id]/comments — all comment threads for a design.
@@ -80,15 +85,40 @@ async function __canvix_post(req: NextRequest, { params }: { params: Promise<{ i
     // v0.36.1: server-side identity — the ONLY authorId that exists
     const author = await resolveCommentAuthor(req)
     const authorId = author.id
+    const isGuest = !authorId.startsWith('user:')
 
-    // display name/color stay client-choosable (cosmetic, attribution
-    // is the server-derived authorId above)
-    const authorName = (body.authorName ?? '').replace(/[^\p{L}\p{N} ._-]/gu, '').slice(0, 40) || 'Guest'
+    // v0.36.5 (F-03): display-name validation — the name a comment
+    // renders under is provenance, and it used to be fully caller-
+    // chosen on both rails, so anyone (guest or agent) could post as
+    // "Alice" and read as Alice. Three rules now hold:
+    //   1. guests are visibly badged ("Guest · <name>") — a guest can
+    //      never render exactly as a named participant;
+    //   2. logged-in users fall back to their own username, not "Guest";
+    //   3. nobody may take a name that already belongs to a DIFFERENT
+    //      author in this thread, or the design owner's username.
+    const authorName = isGuest
+      ? guestDisplayName(body.authorName ?? '')
+      : sanitizeCommentDisplayName(body.authorName ?? '') || author.username || authorId.slice(5)
     const authorColor = HEX_COLOR.test(body.authorColor ?? '') ? body.authorColor! : '#7630D7'
 
     // anchor: page must belong to the design
-    const design = await db.design.findUnique({ where: { id: designId }, select: { pages: true } })
+    const design = await db.design.findUnique({ where: { id: designId }, select: { pages: true, ownerId: true } })
     if (!design) return NextResponse.json({ error: 'Design not found.' }, { status: 404 })
+
+    // F-03 rule 3: the name must not already belong to someone else in
+    // this thread (or the owner). Same author re-using their own name
+    // (and a guest re-using "their" name) is fine.
+    const participants = await db.comment.findMany({
+      where: { designId },
+      select: { authorId: true, authorName: true },
+      take: 500,
+    })
+    const clashing = participants.some((p) => p.authorId !== authorId && namesMatch(p.authorName, authorName))
+    if (!clashing && design.ownerId) {
+      const owner = await db.user.findUnique({ where: { id: design.ownerId }, select: { username: true } })
+      if (owner && namesMatch(owner.username, authorName)) return NextResponse.json({ error: NAME_TAKEN }, { status: 400 })
+    }
+    if (clashing) return NextResponse.json({ error: NAME_TAKEN }, { status: 400 })
 
     const parentId = body.parentId ? String(body.parentId).slice(0, 40) : null
     let pageId = (body.pageId ?? '').slice(0, 40)

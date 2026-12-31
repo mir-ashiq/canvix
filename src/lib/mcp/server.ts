@@ -11,6 +11,7 @@ import { buildTools, SERVER_VERSION, type ToolResult, type ToolDef } from './too
 import { rateLimit } from '@/lib/ai/provider'
 import { authenticateApiKey } from '@/lib/auth/api-key'
 import { db } from '@/lib/db'
+import { BodyTooLargeError, readBodyTextCapped } from '@/lib/http/read-body-capped'
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-03-26', '2024-11-05', '2025-06-18']
 export const DEFAULT_PROTOCOL_VERSION = '2025-03-26'
@@ -302,35 +303,18 @@ export interface McpOutcome {
 /** Hard cap on request body size (protects memory; batch is capped at 32 anyway). */
 export const MAX_BODY_BYTES = 1024 * 1024
 
-export class BodyTooLargeError extends Error {
-  constructor() {
-    super(`Request body exceeds the ${Math.round(MAX_BODY_BYTES / 1024)} KB limit.`)
-    this.name = 'BodyTooLargeError'
-  }
+/**
+ * Read a request body while enforcing a byte cap (works for chunked
+ * bodies too). F-02: the implementation now lives in the shared
+ * `src/lib/http/read-body-capped.ts` (the same 20 lines the media
+ * PATCH and design-save routes use); this wrapper keeps the transport's
+ * historical signature and default cap.
+ */
+export async function readBodyCapped(req: NextRequest, capBytes: number = MAX_BODY_BYTES): Promise<string> {
+  return readBodyTextCapped(req, capBytes)
 }
 
-/** Read a request body while enforcing a byte cap (works for chunked bodies too). */
-export async function readBodyCapped(req: NextRequest, capBytes: number = MAX_BODY_BYTES): Promise<string> {
-  const declared = Number(req.headers.get('content-length') ?? '0')
-  if (declared > capBytes) throw new BodyTooLargeError()
-  if (!req.body) return ''
-  const reader = req.body.getReader()
-  const chunks: Uint8Array[] = []
-  let total = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    if (value) {
-      total += value.byteLength
-      if (total > capBytes) {
-        await reader.cancel().catch(() => undefined)
-        throw new BodyTooLargeError()
-      }
-      chunks.push(value)
-    }
-  }
-  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8')
-}
+export { BodyTooLargeError } from '@/lib/http/read-body-capped'
 
 /** Anything handleMcpText needs from the transport layer. */
 export type McpRequestContext = Pick<NextRequest, 'headers'>

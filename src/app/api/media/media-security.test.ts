@@ -155,6 +155,45 @@ describe('PATCH /api/media/[id] — ownership (CWE-79 fix)', () => {
   })
 })
 
+// ── F-02: bounded chunk bodies (post-v0.36.4 security audit) ──
+//
+// The route used to `await req.arrayBuffer()` the WHOLE body before
+// the MAX_CHUNK check ran — a multi-hundred-MB body was fully buffered
+// first (memory exhaustion on small hosts, no auth needed to reach the
+// read). The capped reader must reject oversized chunks cleanly, and
+// do it BEFORE any database work.
+
+describe('PATCH /api/media/[id] — F-02 oversized chunk rejected cleanly', () => {
+  it('413s a chunk larger than MAX_CHUNK without touching the database', async () => {
+    // MAX_CHUNK = 3 * 1024 * 1024 + 64 * 1024 bytes (route constant)
+    const oversized = Buffer.alloc(3 * 1024 * 1024 + 64 * 1024 + 1, 0x41)
+    const res = await PATCH(patchChunk('m-new', 0, oversized, `canvix_anon=${ANON}`),
+      { params: Promise.resolve({ id: 'm-new' }) })
+    expect(res.status).toBe(413)
+    expect(await res.json()).toEqual({ error: 'Chunk too large.' })
+    // rejected BEFORE ownership lookup or any write
+    expect(queryRaw).not.toHaveBeenCalled()
+    expect(executeRaw).not.toHaveBeenCalled()
+  })
+
+  it('still rejects an oversized chunk for an UNAUTHENTICATED caller (order: cap first)', async () => {
+    const oversized = Buffer.alloc(3 * 1024 * 1024 + 64 * 1024 + 1, 0x41)
+    const res = await PATCH(patchChunk('m-new', 0, oversized),
+      { params: Promise.resolve({ id: 'm-new' }) })
+    expect(res.status).toBe(413)
+    expect(queryRaw).not.toHaveBeenCalled()
+  })
+
+  it('a chunk just under the cap still reaches the ownership check (cap is not a denial)', async () => {
+    queryRaw.mockResolvedValue([row()])
+    const inBounds = Buffer.alloc(64 * 1024, 0x41)
+    const res = await PATCH(patchChunk('m-new', 0, inBounds),
+      { params: Promise.resolve({ id: 'm-new' }) })
+    expect(res.status).toBe(404) // cap passed, ownership refused — unchanged semantics
+    expect(queryRaw).toHaveBeenCalledTimes(1)
+  })
+})
+
 // ── finalize: ownership + byte verification ───────────────────
 
 describe('PUT /api/media/[id] — finalize (CWE-79 fix)', () => {

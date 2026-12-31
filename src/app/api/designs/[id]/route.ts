@@ -12,6 +12,7 @@ import { anonHashFrom } from '@/lib/auth/anon'
 import { recordActive } from '@/lib/admin/traffic'
 import { getSettings } from '@/lib/admin/config'
 import { getDesignProvenance, saveDesignProvenance, revalidateDesignProvenance } from '@/lib/design-provenance'
+import { readBodyJsonCapped, capBytesFromEnvMb, BodyTooLargeError } from '@/lib/http/read-body-capped'
 
 // Normalise incoming pages payload (accepts object or legacy JSON string)
 // into a value suitable for the Postgres jsonb column.
@@ -101,7 +102,25 @@ async function __canvix_put(req: NextRequest, { params }: { params: Promise<{ id
       )
     }
 
-    const body = await req.json()
+    // v0.36.5 (F-02): bounded design-save body — the old `await
+    // req.json()` buffered an unbounded `pages` payload in memory (and
+    // persisted it into jsonb) before any check could run; the cap
+    // defaults to 16 MB and is overridable via CANVIX_MAX_DESIGN_MB.
+    // A legitimate document with a few data-URL images fits; a hostile
+    // multi-hundred-MB save gets a clean 413 instead of OOM-ing the
+    // small documented hosts.
+    let body: Record<string, unknown>
+    try {
+      body = await readBodyJsonCapped<Record<string, unknown>>(req, capBytesFromEnvMb('CANVIX_MAX_DESIGN_MB', 16))
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) {
+        return NextResponse.json(
+          { error: 'Design document exceeds the size limit. Remove unused pages or embedded media, then retry.' },
+          { status: 413 },
+        )
+      }
+      throw err
+    }
     const data: Record<string, unknown> = {}
     if (typeof body.name === 'string' && body.name.trim()) data.name = body.name.trim().slice(0, 120)
     if (body.pages !== undefined) data.pages = toPages(body.pages)

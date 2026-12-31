@@ -9,6 +9,7 @@ import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 import { withLogging } from '@/lib/observability'
 import { recordActive } from '@/lib/admin/traffic'
 import { getSettings } from '@/lib/admin/config'
+import { readBodyJsonCapped, capBytesFromEnvMb, BodyTooLargeError } from '@/lib/http/read-body-capped'
 
 /** v0.14 (D6): resolve a ?folder= id / POST folderId to a folder the
  *  CALLER owns, or null. Foreign and absent ids are indistinguishable
@@ -203,7 +204,20 @@ async function __canvix_post(req: NextRequest) {
       }
     }
 
-    const body = await req.json()
+    // v0.36.5 (F-02): bounded design-save body (same cap/semantics as
+    // PUT /api/designs/[id] — see the comment there).
+    let body: Record<string, unknown>
+    try {
+      body = await readBodyJsonCapped<Record<string, unknown>>(req, capBytesFromEnvMb('CANVIX_MAX_DESIGN_MB', 16))
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) {
+        return NextResponse.json(
+          { error: 'Design document exceeds the size limit. Remove unused pages or embedded media, then retry.' },
+          { status: 413 },
+        )
+      }
+      throw err
+    }
 
     // v0.14 (D6): optional folderId — a design can be born filed into
     // one of the caller's folders ("create inside folder"). Foreign
@@ -220,8 +234,8 @@ async function __canvix_post(req: NextRequest) {
       const design = await db.design.create({
         data: {
           name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Untitled design',
-          width: Number.isFinite(body.width) ? Math.round(body.width) : 1080,
-          height: Number.isFinite(body.height) ? Math.round(body.height) : 1080,
+          width: typeof body.width === 'number' && Number.isFinite(body.width) ? Math.round(body.width) : 1080,
+          height: typeof body.height === 'number' && Number.isFinite(body.height) ? Math.round(body.height) : 1080,
           pages: toPages(body.pages),
           source: typeof body.source === 'string' ? body.source.slice(0, 120) : 'blank',
           thumbnail: typeof body.thumbnail === 'string' ? body.thumbnail : null,
@@ -239,8 +253,8 @@ async function __canvix_post(req: NextRequest) {
     const design = await db.design.create({
       data: {
         name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : 'Untitled design',
-        width: Number.isFinite(body.width) ? Math.round(body.width) : 1080,
-        height: Number.isFinite(body.height) ? Math.round(body.height) : 1080,
+        width: typeof body.width === 'number' && Number.isFinite(body.width) ? Math.round(body.width) : 1080,
+        height: typeof body.height === 'number' && Number.isFinite(body.height) ? Math.round(body.height) : 1080,
         pages: toPages(body.pages),
         source: typeof body.source === 'string' ? body.source.slice(0, 120) : 'blank',
         thumbnail: typeof body.thumbnail === 'string' ? body.thumbnail : null,

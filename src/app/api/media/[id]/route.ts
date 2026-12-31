@@ -6,6 +6,7 @@ import { anonKeyHash, readAnonToken } from '@/lib/auth/anon'
 import { getSessionUser } from '@/lib/auth/session'
 import { uploadBytesMatchMime, mayServeInline } from '@/lib/media/sniff'
 import { withLogging } from '@/lib/observability'
+import { readBodyBytesCapped, readBodyJsonCapped, BodyTooLargeError } from '@/lib/http/read-body-capped'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -63,7 +64,22 @@ async function __canvix_patch(req: NextRequest, { params }: { params: Promise<{ 
     if (!Number.isFinite(offset) || offset < 0 || offset > 2 ** 31) {
       return NextResponse.json({ error: 'Bad offset.' }, { status: 400 })
     }
-    const chunk = new Uint8Array(await req.arrayBuffer())
+    // v0.36.5 (F-02): bounded read — the old `await req.arrayBuffer()`
+    // buffered the whole chunk in memory BEFORE the size check below
+    // could run; on a small host a few concurrent oversized bodies
+    // exhausted memory before the 413. The capped reader aborts at the
+    // cap (and rejects an oversized Content-Length up front), so the
+    // memory ceiling is MAX_CHUNK + one transport chunk, not the
+    // attacker's patience.
+    let chunk: Uint8Array<ArrayBuffer>
+    try {
+      chunk = await readBodyBytesCapped(req, MAX_CHUNK)
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) {
+        return NextResponse.json({ error: 'Chunk too large.' }, { status: 413 })
+      }
+      throw err
+    }
     if (!chunk.length) return NextResponse.json({ error: 'Empty chunk.' }, { status: 400 })
     if (chunk.length > MAX_CHUNK) return NextResponse.json({ error: 'Chunk too large.' }, { status: 413 })
 
@@ -104,7 +120,18 @@ async function __canvix_put(req: NextRequest, { params }: { params: Promise<{ id
   if (!isSameOrigin(req)) return NextResponse.json(CSRF_REJECTED, { status: 403 })
   const { id } = await params
   try {
-    const body = (await req.json().catch(() => ({}))) as { expectedSize?: unknown }
+    // v0.36.5 (F-02): bounded finalize body too (expectedSize is a
+    // number — anything past a tiny JSON envelope is hostile). Invalid
+    // JSON still degrades to {} exactly as before.
+    let body: { expectedSize?: unknown } = {}
+    try {
+      body = await readBodyJsonCapped<{ expectedSize?: unknown }>(req, 64 * 1024)
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) {
+        return NextResponse.json({ error: 'Request body too large.' }, { status: 413 })
+      }
+      // invalid JSON → treated as an empty body, same as before
+    }
     const expected = Number(body.expectedSize)
     if (!Number.isFinite(expected) || expected <= 0) {
       return NextResponse.json({ error: 'Bad expectedSize.' }, { status: 400 })

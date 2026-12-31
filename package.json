@@ -80,7 +80,7 @@
     "@imgly/background-removal": {
       "zod": "^4.6.7"
     },
-    "minimatch@^10.2.2": "^11.0.8",
+    "minimatch@^10.2.2": "^11.0.25",
     "@node-minify/core": {
       "glob": "^14.0.5"
     },

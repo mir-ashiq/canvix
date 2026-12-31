@@ -5,6 +5,7 @@ import { checkRateLimit, rateLimitResponse } from '@/lib/rate-limit'
 import { getSessionUser } from '@/lib/auth/session'
 import { anonKeyHash, readAnonToken, newAnonToken, setAnonCookie } from '@/lib/auth/anon'
 import { withLogging } from '@/lib/observability'
+import { readBodyBytesCapped, BodyTooLargeError } from '@/lib/http/read-body-capped'
 
 export const runtime = 'nodejs'
 export const maxDuration = 30
@@ -80,7 +81,18 @@ async function __canvix_post(req: NextRequest) {
     }
     const mime = `font/${ext === 'ttf' ? 'ttf' : ext === 'otf' ? 'otf' : ext}`
 
-    const bytes = new Uint8Array(await req.arrayBuffer())
+    // v0.36.5 (F-02): bounded read — the size cap used to be checked
+    // only AFTER the whole file was buffered; the capped reader aborts
+    // at MAX_FONT_MB (and rejects an oversized Content-Length up front).
+    let bytes: Uint8Array<ArrayBuffer>
+    try {
+      bytes = await readBodyBytesCapped(req, MAX_FONT_MB * 1024 * 1024)
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) {
+        return NextResponse.json({ error: `Font must be between 1 byte and ${MAX_FONT_MB} MB.` }, { status: 413 })
+      }
+      throw err
+    }
     if (!bytes.length || bytes.length > MAX_FONT_MB * 1024 * 1024) {
       return NextResponse.json({ error: `Font must be between 1 byte and ${MAX_FONT_MB} MB.` }, { status: 413 })
     }

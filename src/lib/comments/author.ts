@@ -1,5 +1,6 @@
 // ─────────────────────────────────────────────────────────────
-// Server-side comment identity (v0.36.1).
+// Server-side comment identity (v0.36.1, hardened in the post-v0.36.4
+// security sprint as F-01).
 //
 // CVE-class fix for the reported broken access control: the comment
 // routes used to trust `authorId`/`actorId` values supplied by the
@@ -9,6 +10,17 @@
 //
 //   logged-in  → `user:<userId>`       (from the session cookie)
 //   guest      → `guest:<randomToken>` (HttpOnly cookie, server-issued)
+//
+// F-01: the guest authorId used to embed the RAW token, and the public
+// listing/whoami/create responses published it — so the HttpOnly cookie
+// value was effectively public, and anyone who could read a design's
+// comments could edit/delete that guest's comments or post as them.
+// The stored/returned authorId is now an OPAQUE HASH of the token
+// (`commentAuthorForToken`), so publishing it leaks no credential:
+// hashing is one-way and the only way to produce it is to hold the
+// cookie. Migration 0017 rewrote the pre-existing `guest:<raw token>`
+// rows to the same hashed form (a legacy cookie still resolves to the
+// same id); pre-v0.36.1 client-generated ids (`p_…`) remain read-only.
 //
 // The guest token is 128-bit random, base64url, stored in an HttpOnly
 // cookie so JavaScript (including an attacker's) cannot read or forge
@@ -28,6 +40,9 @@ export const COMMENT_AUTHOR_TTL_DAYS = 180
 export interface CommentAuthor {
   /** stable server-side author id, stored on every comment row */
   id: string
+  /** logged-in users: their account username (a safe display-name
+   * fallback — never a client-supplied value) */
+  username?: string
 }
 
 function cookieOptions() {
@@ -57,12 +72,16 @@ export async function resolveCommentAuthor(
   //    — imported lazily to keep this module free of session-only deps
   const { getSessionUser } = await import('@/lib/auth/session')
   const user = await getSessionUser(req)
-  if (user) return { id: `user:${user.id}`, setCookieHeader: null }
+  if (user) return { id: `user:${user.id}`, username: user.username, setCookieHeader: null }
 
-  // 2. guest: existing server-issued token?
+  // 2. guest: existing server-issued token? F-01: the authorId is the
+  //    one-way hash of the cookie token, never the token itself — the
+  //    raw value must not be derivable from anything the API returns
+  //    (the public listing, whoami, the create response all carry the
+  //    hashed form, which is safe to publish).
   const token = req.cookies.get(COMMENT_AUTHOR_COOKIE)?.value
   if (token && /^[A-Za-z0-9_-]{16,64}$/.test(token)) {
-    return { id: `guest:${token}`, setCookieHeader: null }
+    return { id: commentAuthorForToken(token), setCookieHeader: null }
   }
 
   // 3. guest first comment: mint a token, hand it back as a Set-Cookie
@@ -77,7 +96,7 @@ export async function resolveCommentAuthor(
   ]
     .filter(Boolean)
     .join('; ')
-  return { id: `guest:${fresh}`, setCookieHeader: serialized }
+  return { id: commentAuthorForToken(fresh), setCookieHeader: serialized }
 }
 
 /**
@@ -91,7 +110,16 @@ export function isCommentAuthor(authorId: string, actor: CommentAuthor): boolean
   return authorId === actor.id
 }
 
-/** Testing hook: deterministic guest id for a known token. */
+/**
+ * The PUBLIC guest author id for a token: `guest:` + the first 24
+ * base64url chars of sha256(token). One-way, so the id that every
+ * comment listing publishes cannot be replayed as a credential —
+ * only the holder of the cookie can produce it (F-01).
+ *
+ * Migration 0017 rewrites legacy `guest:<rawToken>` rows with the
+ * exact same formula (sha256 → base64url → left 24); keep the two in
+ * sync if this ever changes.
+ */
 export function commentAuthorForToken(token: string): string {
   return `guest:${createHash('sha256').update(token).digest('base64url').slice(0, 24)}`
 }

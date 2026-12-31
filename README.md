@@ -34,7 +34,7 @@ Free & open-source graphic design tool — a community-built [Canva](https://can
 [![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)](https://typescriptlang.org)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-7D2AE8.svg)](CONTRIBUTING.md)
 
-[Features](#-features) · [Quick start](#-quick-start) · [Self-hosting](#-self-hosting) · [Roadmap](#-roadmap) · [Contributing](#-contributing)
+[Features](#-features) · [Quick start](#-quick-start) · [Self-hosting](#-deploy-vercel-netlify-cloudflare-workers-or-your-own-box) · [Roadmap](#-roadmap) · [Contributing](#-contributing)
 
 </div>
 
@@ -48,6 +48,25 @@ presentations, posters, logos and thumbnails — with a drag-and-drop editor, a
 in your own database, and exports files locally in your browser. Free accounts
 keep your designs yours; anonymous link-editing keeps working too. No
 watermarks, no paywalls.
+
+### Canvix OSS (canvix.app) — which "Canvix" is this?
+
+This repository is **Canvix, the MIT-licensed open-source design editor and
+MCP server** — website [canvix.app](https://canvix.app), source
+[github.com/mir-ashiq/canvix](https://github.com/mir-ashiq/canvix). It is an
+independent project and is **not affiliated with** other products that use a
+similar name:
+
+- **canvix.io / canvix.me** — an unrelated third-party product (canvix.me
+  redirects to canvix.io). Not this project.
+- **"Canvix: Offline BG & Converter"** (`com.canvix.app`, Google Play) — an
+  unrelated Android app. It is not published by this project and does not use
+  the canvix.app domain.
+- **Canva** — Canvix is a community-built alternative, not a Canva product; see
+  the *License* section at the end of this page.
+
+Every feature of this project is free and the source is right here — if a
+"Canvix" asks you to pay to unlock editor features, it is not this one.
 
 ## 🆓 Free forever — the promise
 
@@ -957,17 +976,17 @@ HTTP servers) — with a personal token:
 }
 ```
 
-### Tool surface (21 tools)
+### Tool surface (23 tools)
 
 | Area | Tools |
 |---|---|
 | Discover | `get_capabilities`, `list_templates`, `search_designs`, `get_design`, `get_design_content` |
 | Create | `create_design` (blank or from template), `generate_design` (AI) |
-| Edit | `add_text`, `add_shape`, `add_image`, `add_table`, `add_embed`, `set_background`, `update_element`, `delete_element`, `animate_page` |
+| Edit | `add_text`, `add_shape`, `add_image`, `add_table`, `add_chart`, `add_embed`, `set_background`, `update_element`, `delete_element`, `animate_page` |
 | Export | `export_design` (svg / png / json) |
 | Lifecycle | `delete_design` (trash by default, `permanent: true` incl. version snapshots — clean up automated drafts) |
 | Collaborate | `comment_on_design`, `list_comments` |
-| Reference | `list_fonts` (Google catalog + operator-registered site fonts on self-hosted — [`CANVIX_CUSTOM_FONTS`](docs/DOCKER.md#custom-site-fonts-canvix_custom_fonts)) |
+| Reference | `list_fonts` (Google catalog + operator-registered site fonts on self-hosted — [`CANVIX_CUSTOM_FONTS`](docs/DOCKER.md#custom-site-fonts-canvix_custom_fonts)), `vision_ground` (AI: grounded inventory of a page screenshot — needs the vision slot) |
 
 Every write tool validates and clamps its arguments (hex colors, coordinates,
 font whitelists, size caps) and appends a `pages:replace` event to the design's
@@ -986,6 +1005,11 @@ tool descriptions so agents pick the right format.
 
 ## 🔐 Security notes
 
+- **Found a vulnerability? Report it privately** — see [SECURITY.md](SECURITY.md)
+  for the reporting channel (GitHub private vulnerability reporting or the
+  maintainer's email), what to include, and the coordinated-disclosure policy
+  with credited reporters. Please don't open a public issue for a security
+  problem.
 - **Security headers + CSP baseline (v0.12.1)** — every response from every
   route class (pages, APIs, SSE, static assets) now carries
   `X-Content-Type-Options: nosniff`,
@@ -1382,6 +1406,28 @@ Contributions are very welcome! Areas that especially need help:
 ## ⚖️ License
 
 [MIT](LICENSE) © 2026 Ashiq Hussain Mir
+
+### License in context — Canvix (MIT) vs HyCanvas (AGPL-3.0)
+
+Canvix and [HyCanvas](https://github.com/hyscaler/HyCanvas) are both
+self-hostable open-source design editors, and both ship an MCP server, PPTX
+export and bring-your-own-key AI. What separates them most for a self-hoster
+or a fork is the license and the agent-access model:
+
+| | **Canvix** | **HyCanvas** |
+|---|---|---|
+| License | MIT | AGPL-3.0 |
+| Modified copy served over a network | No obligation to publish your changes — keep the copyright and license notice | Section 13: must offer the modified source to users who interact with it over a network |
+| Fork into a closed-source product | Permitted | Not without a separate license from its authors |
+| MCP server | `/api/mcp`; personal `cvx_…` keys with the `mcp` scope reach **only the key owner's designs**, the operator token is optional | `/mcp` with a Bearer `hyk_…` key; token scoping not stated in its README |
+| AI keys | Per-user BYOK (write-only, masked) resolved **before** the operator's keys, plus an operator multi-provider table | BYOK with provider presets (per its README) |
+| Video export | In-browser WebCodecs pipeline (VP9/VP8 + WebM muxer) — no server-side encoder | MP4 and WebM listed; encoding engine not stated in its README |
+| Editable PPTX export | Yes — native, editable shapes and text ([`docs/PPTX-EXPORT.md`](docs/PPTX-EXPORT.md)) | Yes, plus PowerPoint import (per its README) |
+| Right-to-left text | RTL direction honored in the editor's text rendering and list layout | Not stated in its README |
+
+Canvix column verified against this repository at v0.36.4; HyCanvas column
+reflects its repository license and README as read on 2026-12-31. This is a
+summary, not legal advice — read both licenses before choosing.
 
 Canvix is an independent open-source project and is not affiliated with, endorsed by,
 or connected to Canva.

@@ -94,7 +94,8 @@
       "deepmerge-ts": "^8.0.2",
       "effect": "^3.22.1"
     },
-    "cross-spawn": "^7.1.2"
+    "cross-spawn": "^7.1.2",
+    "ws": "^8.23.4"
   },
   "allowScripts": {
     "sharp@0.35.5": true,

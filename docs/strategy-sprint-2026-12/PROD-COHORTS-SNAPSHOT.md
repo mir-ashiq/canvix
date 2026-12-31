@@ -126,8 +126,8 @@ Design starts (23,598 in window): blank 76.5%, template 22.6%, resize 0.8%, dupl
 
 - canvix.service healthy: auto-deploy (cron */5) is tracking `main`; running **8a37738**
   (v0.36.4, next-server 16.5.3, :3010 behind Caddy). `https://canvix.app` → 200.
-  The earlier "unknown :3010 process" is **canvix.service itself**; `:3000` is a different app
-  ("Cue RangeWorks", not proxied for canvix).
+  The earlier "unknown :3010 process" is **canvix.service itself**; `:3000` is a different,
+  unrelated app on the same host (not proxied for canvix).
 - RAM 11 Gi total / 1.3 Gi used / 10 Gi available; swap 97 Mi of 4 Gi used. Disk 68%.
 - Top tables: Media 9,104 MB · Design 4,233 MB · DesignEvent 2,181 MB · Presence 43 MB
   (everything else < 14 MB). Presence carries 22,468 live rows for 43 MB of churn.

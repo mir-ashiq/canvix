@@ -919,3 +919,65 @@ export function downloadSVG(svg: string, filename: string): void {
   a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 4000)
 }
+
+// ── referenced font families (read-only inventory) ────────────
+//
+// The exporter emits `font-family="…"` REFERENCES, never embedded
+// font data (no @font-face, no glyph outlines), so a viewer without
+// the family installed silently falls back to its own default. This
+// helper lists exactly those referenced names so callers can warn
+// before export or build a font manifest. It is a pure read: nothing
+// here participates in serialization, and no existing function changed.
+
+/**
+ * Font family names a design document references BY NAME — every
+ * `fontFamily` field the serializers interpolate into an SVG
+ * `font-family` attribute (text elements, tables, charts — including
+ * elements nested inside groups).
+ *
+ * Contract:
+ *  - PURE: read-only walk (the document is never mutated, not even a
+ *    field trim), no DOM/canvas access, no randomness, no I/O — safe
+ *    on the server, deterministic in tests, and it cannot alter
+ *    `exportPageToSVG` output in any way.
+ *  - Values are returned VERBATIM (whitespace-trimmed): a CSS stack
+ *    such as `Inter, sans-serif` is ONE entry, exactly as authored.
+ *    Empty and non-string values are skipped.
+ *  - Deduped and sorted in codepoint order, so the result is stable
+ *    across calls and cheap to diff.
+ *  - Only DOCUMENT-declared families are reported. The serializer's
+ *    own built-in stacks (plugin placeholder cards and embed labels
+ *    hard-code Inter, stickers hard-code the OS emoji stack) are
+ *    constants of the exporter, not fields of the document, so they
+ *    are intentionally absent.
+ *  - Hidden elements are included: `visible: false` is a document
+ *    field too, and toggling it must not change the inventory.
+ *  - Only the `children` / `elements` containers are walked — never
+ *    arbitrary payload fields (tombstones, plugin props, magic-layer
+ *    provenance), so a stray key named `fontFamily` elsewhere cannot
+ *    pollute the result.
+ *
+ * Accepts any `{ pages: PageData[] }` shape (DesignSnapshot,
+ * DesignRecord, DesignVersion, TemplateRecord all qualify).
+ */
+export function collectReferencedFontFamilies(doc: { pages: PageData[] }): string[] {
+  const families = new Set<string>()
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item)
+      return
+    }
+    if (!node || typeof node !== 'object') return
+    const rec = node as { fontFamily?: unknown; children?: unknown; elements?: unknown }
+    if (typeof rec.fontFamily === 'string') {
+      const family = rec.fontFamily.trim()
+      if (family) families.add(family)
+    }
+    for (const key of ['children', 'elements'] as const) {
+      const container = rec[key]
+      if (Array.isArray(container)) visit(container)
+    }
+  }
+  for (const page of doc.pages) visit(page)
+  return Array.from(families).sort()
+}
